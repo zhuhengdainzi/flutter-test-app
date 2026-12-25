@@ -24,29 +24,64 @@ class TransferBackend {
 
   bool get supported => true;
   bool get serverRunning => _server != null;
+
+  int _lastPhoneSeenMs = 0;
+  String _lastPhoneIp = '';
+
+  /// 手机最近一次联系的时间（毫秒），0 表示还没连过。
+  int get lastPhoneSeenMs => _lastPhoneSeenMs;
+  String get lastPhoneIp => _lastPhoneIp;
+
+  /// 手机是否在线：12 秒内有请求（手机每 4 秒轮询一次）。
+  bool get phoneOnline =>
+      _lastPhoneSeenMs > 0 &&
+      DateTime.now().millisecondsSinceEpoch - _lastPhoneSeenMs < 12000;
   List<ChatMessage> get serverMessages => List.unmodifiable(_messages);
 
-  /// 本机局域网 IPv4 地址，192.168.* 排前面。
+  /// 本机局域网 IPv4 地址。按网卡类型排序：真实 WiFi/以太网优先，
+  /// 虚拟机/Docker/WSL 等虚拟网卡排最后（它们常冒充 192.168.* 误导配对）。
   Future<List<String>> localIps() async {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
-    final ips = <String>[
+    int score(String name, String ip) {
+      final n = name.toLowerCase();
+      var v = 0;
+      const virtualKeys = [
+        'vmware', 'virtualbox', 'hyper-v', 'vethernet', 'docker', 'wsl',
+        'tap', 'tun', 'loopback', 'bluetooth', 'virtual', 'host-only',
+        'nat', 'zerotier', 'tailscale', 'vpn',
+      ];
+      if (virtualKeys.any(n.contains)) v += 100;
+      if (n.contains('wlan') || n.contains('wi-fi') || n.contains('wifi') ||
+          n.contains('wireless') || n.contains('无线')) {
+        v -= 20;
+      }
+      if (n.contains('ethernet') || n.contains('以太网') || n.contains('en0') ||
+          n.contains('eth0')) {
+        v -= 15;
+      }
+      if (ip.startsWith('192.168.')) {
+        v += 0;
+      } else if (ip.startsWith('10.')) {
+        v += 5;
+      } else if (ip.startsWith('172.')) {
+        v += 10;
+      } else {
+        v += 20;
+      }
+      // .1 结尾多半是虚拟网卡的网关地址，降权
+      if (ip.endsWith('.1')) v += 30;
+      return v;
+    }
+
+    final entries = <(int, String)>[
       for (final i in interfaces)
-        for (final a in i.addresses) a.address,
+        for (final a in i.addresses) (score(i.name, a.address), a.address),
     ];
-    ips.sort((a, b) {
-      int rank(String ip) => ip.startsWith('192.168.')
-          ? 0
-          : ip.startsWith('10.')
-              ? 1
-              : ip.startsWith('172.')
-                  ? 2
-                  : 3;
-      return rank(a).compareTo(rank(b));
-    });
-    return ips;
+    entries.sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final e in entries) e.$2];
   }
 
   Future<void> startServer({
@@ -154,6 +189,12 @@ class TransferBackend {
         response.statusCode = HttpStatus.noContent;
         await response.close();
         return;
+      }
+      if (_authorized(request)) {
+        final wasOnline = phoneOnline;
+        _lastPhoneSeenMs = DateTime.now().millisecondsSinceEpoch;
+        _lastPhoneIp = request.connectionInfo?.remoteAddress.address ?? '';
+        if (!wasOnline) _onChanged();
       }
       if (!_authorized(request)) {
         await _json(response, HttpStatus.unauthorized, {'ok': false, 'error': '配对码不正确'});

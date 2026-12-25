@@ -5,6 +5,9 @@ import 'models.dart';
 class TransferBackend {
   bool get supported => false;
   bool get serverRunning => false;
+  int get lastPhoneSeenMs => 0;
+  String get lastPhoneIp => '';
+  bool get phoneOnline => false;
   List<ChatMessage> get serverMessages => const [];
 
   Future<List<String>> localIps() async => const [];

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -110,11 +111,14 @@ class _ComputerPageState extends State<ComputerPage> {
   final List<SharedEntry> _shared = [];
   final TextEditingController _replyController = TextEditingController();
   List<String> _ips = [];
+  String? _selectedIp;
   List<ReceivedEntry> _received = [];
   String _token = _newToken();
   String _receivedDir = '';
   bool _busy = false;
   int _shareSeq = 0;
+  Timer? _statusTimer;
+  bool _wasPhoneOnline = false;
 
   static String _newToken() =>
       (100000 + Random.secure().nextInt(900000)).toString();
@@ -125,10 +129,22 @@ class _ComputerPageState extends State<ComputerPage> {
   void initState() {
     super.initState();
     _refreshLocal();
+    _statusTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted || !_running) return;
+      final online = widget.backend.phoneOnline;
+      if (online != _wasPhoneOnline) {
+        _wasPhoneOnline = online;
+        _snack(online
+            ? '手机已连接（${widget.backend.lastPhoneIp}）'
+            : '手机已掉线，等待重新连接…');
+      }
+      setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _statusTimer?.cancel();
     _replyController.dispose();
     super.dispose();
   }
@@ -216,7 +232,9 @@ class _ComputerPageState extends State<ComputerPage> {
         ),
       );
     }
-    final ip = _ips.isEmpty ? null : _ips.first;
+    final ip = (_selectedIp != null && _ips.contains(_selectedIp))
+        ? _selectedIp
+        : (_ips.isEmpty ? null : _ips.first);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -238,6 +256,36 @@ class _ComputerPageState extends State<ComputerPage> {
             ),
           ],
         ),
+        if (_running) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: widget.backend.phoneOnline
+                  ? Colors.green.shade50
+                  : Colors.orange.shade50,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  widget.backend.phoneOnline
+                      ? Icons.phone_iphone
+                      : Icons.phone_disabled,
+                  color: widget.backend.phoneOnline
+                      ? Colors.green
+                      : Colors.orange,
+                ),
+                const SizedBox(width: 8),
+                Text(widget.backend.phoneOnline
+                    ? '手机在线（${widget.backend.lastPhoneIp}）'
+                    : (widget.backend.lastPhoneSeenMs == 0
+                        ? '等待手机扫码连接…'
+                        : '手机已掉线，等待重新连接…')),
+              ],
+            ),
+          ),
+        ],
         if (_running && ip != null) ...[
           const SizedBox(height: 16),
           Center(
@@ -255,11 +303,24 @@ class _ComputerPageState extends State<ComputerPage> {
           ),
           const SizedBox(height: 8),
           const Center(child: Text('手机打开「文件互传」→ 手机模式 → 扫码配对')),
-          if (_ips.length > 1)
-            Center(
-              child: Text('其他地址：${_ips.skip(1).join('、')}',
-                  style: Theme.of(context).textTheme.bodySmall),
+          if (_ips.length > 1) ...[
+            const SizedBox(height: 8),
+            const Center(
+                child: Text('连不上？点下面换一个地址（二维码会跟着变）')),
+            const SizedBox(height: 4),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                for (final addr in _ips)
+                  ChoiceChip(
+                    label: Text(addr),
+                    selected: addr == ip,
+                    onSelected: (_) => setState(() => _selectedIp = addr),
+                  ),
+              ],
             ),
+          ],
           Center(
             child: TextButton.icon(
               onPressed: () async {
@@ -401,15 +462,24 @@ class PhoneClient {
 
   Future<void> upload(PlatformFile file, void Function(double) onProgress) async {
     final total = file.lengthSync() ?? await file.length() ?? 0;
+    await uploadStream(file.name, file.readAsByteStream(), total, onProgress);
+  }
+
+  Future<void> uploadStream(
+    String name,
+    Stream<List<int>> stream,
+    int total,
+    void Function(double) onProgress,
+  ) async {
     final request = http.StreamedRequest('POST', pairing.uri('/upload'));
     request.headers.addAll({
       ..._headers,
-      'x-filename': Uri.encodeComponent(file.name),
+      'x-filename': Uri.encodeComponent(name),
       'content-type': 'application/octet-stream',
     });
     if (total > 0) request.contentLength = total;
     var sent = 0;
-    final counting = file.readAsByteStream().map((chunk) {
+    final counting = stream.map((chunk) {
       sent += chunk.length;
       if (total > 0) onProgress(sent / total);
       return chunk;
@@ -464,6 +534,8 @@ class _PhonePageState extends State<PhonePage> {
   List<ChatMessage> _messages = [];
   List<RemoteFile> _files = [];
   Timer? _pollTimer;
+  bool _online = true;
+  int _failCount = 0;
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -541,20 +613,29 @@ class _PhonePageState extends State<PhonePage> {
     _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) => _refresh());
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool manual = false}) async {
     final client = _client;
     if (client == null) return;
     try {
       final messages = await client.fetchMessages();
       final files = await client.fetchFiles();
       if (mounted) {
+        final wasOffline = !_online;
         setState(() {
           _messages = messages;
           _files = files;
+          _online = true;
+          _failCount = 0;
         });
+        if (wasOffline) _snack('已重新连接电脑');
       }
-    } catch (_) {
-      // 轮询失败静默，下次重试；手动操作时再报错。
+    } catch (e) {
+      _failCount++;
+      if (_failCount >= 2 && _online) {
+        if (mounted) setState(() => _online = false);
+        _snack('与电脑的连接已断开，正在自动重连…');
+      }
+      if (manual) _snack('刷新失败，连接可能已断开：$e');
     }
   }
 
@@ -605,6 +686,37 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  Future<void> _uploadPhotos() async {
+    final client = _client;
+    if (client == null) return;
+    final photos = await ImagePicker().pickMultiImage();
+    if (photos.isEmpty) return;
+    var done = 0;
+    try {
+      for (final photo in photos) {
+        final total = await photo.length();
+        setState(() {
+          _progress = 0;
+          _progressLabel = '正在上传照片 ${done + 1}/${photos.length}：${photo.name}';
+        });
+        await client.uploadStream(
+          photo.name,
+          photo.openRead(),
+          total,
+          (p) {
+            if (mounted) setState(() => _progress = p);
+          },
+        );
+        done++;
+      }
+      _snack('照片上传完成，共 $done 张（在电脑 received 文件夹）');
+    } catch (e) {
+      _snack('照片上传失败（已传 $done/${photos.length}）：$e');
+    } finally {
+      if (mounted) setState(() => _progress = null);
+    }
+  }
+
   Future<void> _download(RemoteFile file) async {
     final client = _client;
     if (client == null) return;
@@ -636,9 +748,29 @@ class _PhonePageState extends State<PhonePage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (!_online) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.red.shade50,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.link_off, color: Colors.red),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text('已掉线：连不上电脑，正在自动重连…\n请确认电脑服务开着、同一 WiFi、VPN 已关'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Row(
           children: [
-            const Icon(Icons.link, color: Colors.green),
+            Icon(_online ? Icons.link : Icons.link_off,
+                color: _online ? Colors.green : Colors.red),
             const SizedBox(width: 8),
             Expanded(child: Text('已连接电脑 $_computerName（${_pairing!.host}:${_pairing!.port}）')),
             TextButton(onPressed: _disconnect, child: const Text('断开')),
@@ -651,17 +783,31 @@ class _PhonePageState extends State<PhonePage> {
           LinearProgressIndicator(value: _progress),
         ],
         const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _progress == null ? _upload : null,
-          icon: const Icon(Icons.upload_file),
-          label: const Text('选择文件上传到电脑'),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _progress == null ? _upload : null,
+                icon: const Icon(Icons.upload_file),
+                label: const Text('发文件到电脑'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _progress == null ? _uploadPhotos : null,
+                icon: const Icon(Icons.photo_library),
+                label: const Text('发照片到电脑'),
+              ),
+            ),
+          ],
         ),
         const Divider(height: 32),
         Row(
           children: [
             const Text('电脑共享的文件', style: TextStyle(fontWeight: FontWeight.bold)),
             const Spacer(),
-            IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
+            IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refresh(manual: true)),
           ],
         ),
         if (_files.isEmpty)
