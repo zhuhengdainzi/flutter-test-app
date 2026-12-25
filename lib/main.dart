@@ -652,11 +652,38 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  /// 发送前检查连接：先 ping，失败自动重连两次，
+  /// 仍连不上则抛错并更新掉线状态。
+  Future<PhoneClient> _ensureConnected() async {
+    final client = _client;
+    if (client == null) throw Exception('还没连接电脑');
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        await client.ping();
+        if (!_online && mounted) {
+          setState(() {
+            _online = true;
+            _failCount = 0;
+          });
+          _snack('已重新连接电脑');
+        }
+        return client;
+      } catch (_) {
+        if (attempt < 2) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
+      }
+    }
+    if (mounted) setState(() => _online = false);
+    throw Exception('连不上电脑，已自动重连 2 次仍失败。'
+        '请确认电脑端服务开着、手机和电脑同一 WiFi、VPN 已关');
+  }
+
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-    final client = _client;
-    if (text.isEmpty || client == null) return;
+    if (text.isEmpty || _client == null) return;
     try {
+      final client = await _ensureConnected();
       await client.sendMessage(text);
       _messageController.clear();
       await _refresh();
@@ -666,10 +693,16 @@ class _PhonePageState extends State<PhonePage> {
   }
 
   Future<void> _upload() async {
-    final client = _client;
-    if (client == null) return;
+    if (_client == null) return;
     final files = await FilePicker.pickFiles();
     if (files.isEmpty) return;
+    final PhoneClient client;
+    try {
+      client = await _ensureConnected();
+    } catch (e) {
+      _snack('$e');
+      return;
+    }
     final file = files.first;
     setState(() {
       _progress = 0;
@@ -688,10 +721,16 @@ class _PhonePageState extends State<PhonePage> {
   }
 
   Future<void> _uploadPhotos() async {
-    final client = _client;
-    if (client == null) return;
+    if (_client == null) return;
     final photos = await ImagePicker().pickMultiImage();
     if (photos.isEmpty) return;
+    final PhoneClient client;
+    try {
+      client = await _ensureConnected();
+    } catch (e) {
+      _snack('$e');
+      return;
+    }
     var done = 0;
     try {
       for (final photo in photos) {
@@ -726,7 +765,8 @@ class _PhonePageState extends State<PhonePage> {
       _progressLabel = '正在下载 ${file.name}';
     });
     try {
-      final path = await client.download(file, widget.backend, (p) {
+      final liveClient = await _ensureConnected();
+      final path = await liveClient.download(file, widget.backend, (p) {
         if (mounted) setState(() => _progress = p);
       });
       _snack('下载完成，保存在 $path');
