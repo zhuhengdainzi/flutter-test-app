@@ -5,6 +5,8 @@ on:
     branches: [main]
 permissions:
   contents: write
+  pages: write
+  id-token: write
 jobs:
   ios:
     runs-on: macos-latest
@@ -54,3 +56,24 @@ jobs:
         with:
           name: android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+  web:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Regenerate binary assets (icons, gradle wrapper) not stored in git
+        run: flutter create --platforms=android,ios --project-name flutter_demo --org cn.hengnuoan .
+      - run: flutter pub get
+      - name: Build web
+        run: flutter build web --release --base-href /flutter-test-app/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+      - id: deployment
+        uses: actions/deploy-pages@v4
