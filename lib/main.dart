@@ -1,16 +1,31 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'backend_stub.dart' if (dart.library.io) 'backend_io.dart';
+import 'models.dart';
+
+const int kServerPort = 8765;
 
 void main() {
-  runApp(const TestApp());
+  runApp(const FileTransferApp());
 }
 
-class TestApp extends StatelessWidget {
-  const TestApp({super.key});
+class FileTransferApp extends StatelessWidget {
+  const FileTransferApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '测试程序',
+      title: '文件互传',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
@@ -21,6 +36,7 @@ class TestApp extends StatelessWidget {
   }
 }
 
+/// 启动页：切换电脑模式 / 手机模式（选择会被记住）。
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -29,81 +45,47 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  int _tab = 0;
+  final TransferBackend _backend = TransferBackend();
+  int _mode = 0; // 0 电脑模式，1 手机模式
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      final saved = prefs.getInt('mode');
+      if (saved != null && mounted) setState(() => _mode = saved);
+    });
+  }
+
+  void _setMode(int mode) {
+    setState(() => _mode = mode);
+    SharedPreferences.getInstance().then((prefs) => prefs.setInt('mode', mode));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pages = [const CounterPage(), const FeaturePage(), const AboutPage()];
-    final titles = ['首页', '功能测试', '关于'];
     return Scaffold(
       appBar: AppBar(
-        title: Text('测试程序 · ${titles[_tab]}'),
+        title: const Text('文件互传'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
       ),
-      body: pages[_tab],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home), label: '首页'),
-          NavigationDestination(icon: Icon(Icons.widgets), label: '功能'),
-          NavigationDestination(icon: Icon(Icons.info), label: '关于'),
-        ],
-      ),
-    );
-  }
-}
-
-class CounterPage extends StatefulWidget {
-  const CounterPage({super.key});
-
-  @override
-  State<CounterPage> createState() => _CounterPageState();
-}
-
-class _CounterPageState extends State<CounterPage> {
-  int _count = 0;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
+      body: Column(
         children: [
-          const Icon(Icons.rocket_launch, size: 72, color: Colors.teal),
-          const SizedBox(height: 16),
-          const Text('你好，这是第一个 Flutter 测试程序',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text('点下面的按钮试试，数字会变大', style: TextStyle(color: Colors.grey)),
-          const SizedBox(height: 32),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 250),
-            transitionBuilder: (child, anim) =>
-                ScaleTransition(scale: anim, child: child),
-            child: Text('$_count',
-                key: ValueKey(_count),
-                style: const TextStyle(
-                    fontSize: 64,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.teal)),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, icon: Icon(Icons.computer), label: Text('电脑模式')),
+                ButtonSegment(value: 1, icon: Icon(Icons.phone_android), label: Text('手机模式')),
+              ],
+              selected: {_mode},
+              onSelectionChanged: (s) => _setMode(s.first),
+            ),
           ),
-          const SizedBox(height: 24),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              FilledButton.icon(
-                onPressed: () => setState(() => _count++),
-                icon: const Icon(Icons.add),
-                label: const Text('点我 +1'),
-              ),
-              const SizedBox(width: 12),
-              OutlinedButton.icon(
-                onPressed: () => setState(() => _count = 0),
-                icon: const Icon(Icons.refresh),
-                label: const Text('清零'),
-              ),
-            ],
+          Expanded(
+            child: _mode == 0
+                ? ComputerPage(backend: _backend)
+                : PhonePage(backend: _backend),
           ),
         ],
       ),
@@ -111,121 +93,755 @@ class _CounterPageState extends State<CounterPage> {
   }
 }
 
-class FeaturePage extends StatefulWidget {
-  const FeaturePage({super.key});
+// ---------------------------------------------------------------------------
+// 电脑模式
+// ---------------------------------------------------------------------------
+
+class ComputerPage extends StatefulWidget {
+  const ComputerPage({super.key, required this.backend});
+
+  final TransferBackend backend;
 
   @override
-  State<FeaturePage> createState() => _FeaturePageState();
+  State<ComputerPage> createState() => _ComputerPageState();
 }
 
-class _FeaturePageState extends State<FeaturePage> {
-  bool _switchOn = true;
-  double _slider = 50;
-  final List<String> _items = ['第一条记录', '第二条记录', '第三条记录'];
+class _ComputerPageState extends State<ComputerPage> {
+  final List<SharedEntry> _shared = [];
+  final TextEditingController _replyController = TextEditingController();
+  List<String> _ips = [];
+  List<ReceivedEntry> _received = [];
+  String _token = _newToken();
+  String _receivedDir = '';
+  bool _busy = false;
+  int _shareSeq = 0;
+
+  static String _newToken() =>
+      (100000 + Random.secure().nextInt(900000)).toString();
+
+  bool get _running => widget.backend.serverRunning;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshLocal();
+  }
+
+  @override
+  void dispose() {
+    _replyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshLocal() async {
+    if (!widget.backend.supported) return;
+    final ips = await widget.backend.localIps();
+    final received = await widget.backend.listReceived();
+    final dir = await widget.backend.receivedDirPath();
+    if (mounted) {
+      setState(() {
+        _ips = ips;
+        _received = received;
+        _receivedDir = dir;
+      });
+    }
+  }
+
+  Future<void> _toggleServer() async {
+    setState(() => _busy = true);
+    try {
+      if (_running) {
+        await widget.backend.stopServer();
+      } else {
+        await widget.backend.startServer(
+          port: kServerPort,
+          token: _token,
+          sharedProvider: () => List.of(_shared),
+          onChanged: () {
+            if (mounted) {
+              setState(() {});
+              _refreshLocal();
+            }
+          },
+        );
+        await _refreshLocal();
+      }
+    } catch (e) {
+      _snack('启动失败：$e（端口 $kServerPort 可能被占用）');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pickShared() async {
+    final files = await FilePicker.pickFiles();
+    for (final f in files) {
+      final path = f.path;
+      if (path == null) continue;
+      final size = f.lengthSync() ?? await f.length() ?? 0;
+      _shared.add(SharedEntry(
+        id: 's${_shareSeq++}',
+        name: f.name,
+        size: size,
+        path: path,
+      ));
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _sendReply() {
+    final text = _replyController.text.trim();
+    if (text.isEmpty) return;
+    widget.backend.addServerMessage(text);
+    _replyController.clear();
+    setState(() {});
+  }
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.backend.supported) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            '网页版不能开启电脑模式。\n请在 Windows 电脑上打开「文件互传」App 的电脑模式，\n或在手机上切换到手机模式连接电脑。',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    final ip = _ips.isEmpty ? null : _ips.first;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Card(
-          child: SwitchListTile(
-            title: const Text('开关测试'),
-            subtitle: Text(_switchOn ? '当前：开' : '当前：关'),
-            value: _switchOn,
-            onChanged: (v) => setState(() => _switchOn = v),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('滑杆测试：${_slider.round()}'),
-                Slider(
-                  value: _slider,
-                  min: 0,
-                  max: 100,
-                  divisions: 20,
-                  label: '${_slider.round()}',
-                  onChanged: (v) => setState(() => _slider = v),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Column(
-            children: [
-              ListTile(
-                title: const Text('列表测试'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.add_circle, color: Colors.teal),
-                  onPressed: () =>
-                      setState(() => _items.add('新记录 ${_items.length + 1}')),
-                ),
+        Row(
+          children: [
+            Icon(_running ? Icons.wifi : Icons.wifi_off,
+                color: _running ? Colors.green : Colors.grey),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _running
+                    ? '服务已开启：$ip:$kServerPort，配对码 $_token'
+                    : '服务未开启。开启后手机扫码即可连接（需同一 WiFi）',
               ),
-              const Divider(height: 1),
-              for (var i = 0; i < _items.length; i++)
-                ListTile(
-                  leading: CircleAvatar(child: Text('${i + 1}')),
-                  title: Text(_items[i]),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => setState(() => _items.removeAt(i)),
-                  ),
-                ),
-            ],
-          ),
+            ),
+            FilledButton(
+              onPressed: _busy ? null : _toggleServer,
+              child: Text(_running ? '关闭' : '开启服务'),
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('弹窗测试'),
-              content: const Text('弹窗能正常弹出，说明程序运行正常。'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('知道了')),
-              ],
+        if (_running && ip != null) ...[
+          const SizedBox(height: 16),
+          Center(
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: QrImageView(
+                data: Pairing(host: ip, port: kServerPort, token: _token).toQrData(),
+                size: 220,
+              ),
             ),
           ),
-          icon: const Icon(Icons.open_in_new),
-          label: const Text('点我弹个窗'),
+          const SizedBox(height: 8),
+          const Center(child: Text('手机打开「文件互传」→ 手机模式 → 扫码配对')),
+          if (_ips.length > 1)
+            Center(
+              child: Text('其他地址：${_ips.skip(1).join('、')}',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ),
+          Center(
+            child: TextButton.icon(
+              onPressed: () async {
+                setState(() => _token = _newToken());
+                await widget.backend.stopServer();
+                await _toggleServer();
+              },
+              icon: const Icon(Icons.refresh),
+              label: const Text('刷新配对码（旧码失效）'),
+            ),
+          ),
+        ],
+        const Divider(height: 32),
+        Row(
+          children: [
+            const Text('共享给手机的文件', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            FilledButton.tonalIcon(
+              onPressed: _pickShared,
+              icon: const Icon(Icons.add),
+              label: const Text('选择文件'),
+            ),
+          ],
+        ),
+        if (_shared.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('还没有共享文件。选好后手机端就能看到并下载。'),
+          ),
+        for (final f in _shared)
+          ListTile(
+            leading: const Icon(Icons.insert_drive_file),
+            title: Text(f.name),
+            subtitle: Text(formatBytes(f.size)),
+            trailing: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() => _shared.remove(f)),
+            ),
+          ),
+        const Divider(height: 32),
+        Row(
+          children: [
+            const Text('收到的文件', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _refreshLocal),
+          ],
+        ),
+        if (_receivedDir.isNotEmpty)
+          Text('保存位置：$_receivedDir',
+              style: Theme.of(context).textTheme.bodySmall),
+        if (_received.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('暂无。手机上传的文件会出现在这里。'),
+          ),
+        for (final f in _received)
+          ListTile(
+            leading: const Icon(Icons.download_done),
+            title: Text(f.name),
+            subtitle: Text('${formatBytes(f.size)} · ${formatTime(f.modifiedMs)}'),
+          ),
+        const Divider(height: 32),
+        const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        _MessageList(messages: widget.backend.serverMessages),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _replyController,
+                decoration: const InputDecoration(
+                  hintText: '回复手机…',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _sendReply(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(onPressed: _sendReply, child: const Text('发送')),
+          ],
         ),
       ],
     );
   }
 }
 
-class AboutPage extends StatelessWidget {
-  const AboutPage({super.key});
+// ---------------------------------------------------------------------------
+// 手机模式
+// ---------------------------------------------------------------------------
+
+class PhoneClient {
+  PhoneClient(this.pairing);
+
+  final Pairing pairing;
+
+  Map<String, String> get _headers => {'x-token': pairing.token};
+
+  Future<String> ping() async {
+    final resp = await http
+        .get(pairing.uri('/ping'), headers: _headers)
+        .timeout(const Duration(seconds: 5));
+    if (resp.statusCode != 200) {
+      throw Exception('连接失败（${resp.statusCode}），配对码可能不正确');
+    }
+    final json = jsonDecode(resp.body) as Map<String, dynamic>;
+    return json['host'] as String? ?? pairing.host;
+  }
+
+  Future<List<ChatMessage>> fetchMessages() async {
+    final resp = await http.get(pairing.uri('/messages'), headers: _headers);
+    if (resp.statusCode != 200) throw Exception('读取消息失败 ${resp.statusCode}');
+    final json = jsonDecode(resp.body) as Map<String, dynamic>;
+    return [
+      for (final m in json['messages'] as List)
+        ChatMessage.fromJson(m as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> sendMessage(String text) async {
+    final resp = await http.post(
+      pairing.uri('/message'),
+      headers: {..._headers, 'content-type': 'application/json'},
+      body: jsonEncode({'text': text}),
+    );
+    if (resp.statusCode != 200) throw Exception('发送失败 ${resp.statusCode}');
+  }
+
+  Future<List<RemoteFile>> fetchFiles() async {
+    final resp = await http.get(pairing.uri('/files'), headers: _headers);
+    if (resp.statusCode != 200) throw Exception('读取文件列表失败 ${resp.statusCode}');
+    final json = jsonDecode(resp.body) as Map<String, dynamic>;
+    return [
+      for (final f in json['files'] as List)
+        RemoteFile.fromJson(f as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> upload(PlatformFile file, void Function(double) onProgress) async {
+    final total = file.lengthSync() ?? await file.length() ?? 0;
+    final request = http.StreamedRequest('POST', pairing.uri('/upload'));
+    request.headers.addAll({
+      ..._headers,
+      'x-filename': Uri.encodeComponent(file.name),
+      'content-type': 'application/octet-stream',
+    });
+    if (total > 0) request.contentLength = total;
+    var sent = 0;
+    final counting = file.readAsByteStream().map((chunk) {
+      sent += chunk.length;
+      if (total > 0) onProgress(sent / total);
+      return chunk;
+    });
+    final responseFuture = request.send();
+    await request.sink.addStream(counting);
+    await request.sink.close();
+    final resp = await responseFuture;
+    final body = await resp.stream.bytesToString();
+    if (resp.statusCode != 200) throw Exception('上传失败 ${resp.statusCode}：$body');
+  }
+
+  Future<String> download(
+    RemoteFile file,
+    TransferBackend backend,
+    void Function(double) onProgress,
+  ) async {
+    final request = http.Request('GET', pairing.uri('/download', {'id': file.id}));
+    request.headers.addAll(_headers);
+    final resp = await http.Client().send(request);
+    if (resp.statusCode != 200) {
+      throw Exception('下载失败 ${resp.statusCode}');
+    }
+    var received = 0;
+    final counting = resp.stream.map((chunk) {
+      received += chunk.length;
+      if (file.size > 0) onProgress(received / file.size);
+      return chunk;
+    });
+    return backend.saveToReceived(file.name, counting);
+  }
+}
+
+class PhonePage extends StatefulWidget {
+  const PhonePage({super.key, required this.backend});
+
+  final TransferBackend backend;
+
+  @override
+  State<PhonePage> createState() => _PhonePageState();
+}
+
+class _PhonePageState extends State<PhonePage> {
+  final TextEditingController _hostController = TextEditingController();
+  final TextEditingController _portController =
+      TextEditingController(text: '$kServerPort');
+  final TextEditingController _tokenController = TextEditingController();
+  final TextEditingController _messageController = TextEditingController();
+
+  Pairing? _pairing;
+  String _computerName = '';
+  List<ChatMessage> _messages = [];
+  List<RemoteFile> _files = [];
+  Timer? _pollTimer;
+  bool _busy = false;
+  double? _progress;
+  String _progressLabel = '';
+
+  PhoneClient? get _client => _pairing == null ? null : PhoneClient(_pairing!);
+
+  bool get _canScan =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  @override
+  void initState() {
+    super.initState();
+    _restorePairing();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _hostController.dispose();
+    _portController.dispose();
+    _tokenController.dispose();
+    _messageController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _restorePairing() async {
+    final prefs = await SharedPreferences.getInstance();
+    final host = prefs.getString('pair_host');
+    final port = prefs.getInt('pair_port');
+    final token = prefs.getString('pair_token');
+    if (host != null && port != null && token != null) {
+      _hostController.text = host;
+      _portController.text = '$port';
+      _tokenController.text = token;
+      await _connect(Pairing(host: host, port: port, token: token), quiet: true);
+    }
+  }
+
+  Future<void> _connect(Pairing pairing, {bool quiet = false}) async {
+    setState(() => _busy = true);
+    try {
+      final name = await PhoneClient(pairing).ping();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('pair_host', pairing.host);
+      await prefs.setInt('pair_port', pairing.port);
+      await prefs.setString('pair_token', pairing.token);
+      if (!mounted) return;
+      setState(() {
+        _pairing = pairing;
+        _computerName = name;
+      });
+      _startPolling();
+      await _refresh();
+      if (!quiet) _snack('已连接电脑 $name');
+    } catch (e) {
+      if (!quiet) _snack('连接失败：$e\n请确认电脑已开启服务、手机和电脑同一 WiFi');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _disconnect() {
+    _pollTimer?.cancel();
+    setState(() {
+      _pairing = null;
+      _messages = [];
+      _files = [];
+    });
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) => _refresh());
+  }
+
+  Future<void> _refresh() async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      final messages = await client.fetchMessages();
+      final files = await client.fetchFiles();
+      if (mounted) {
+        setState(() {
+          _messages = messages;
+          _files = files;
+        });
+      }
+    } catch (_) {
+      // 轮询失败静默，下次重试；手动操作时再报错。
+    }
+  }
+
+  Future<void> _scan() async {
+    final pairing = await Navigator.of(context).push<Pairing>(
+      MaterialPageRoute(builder: (_) => const ScanPage()),
+    );
+    if (pairing != null) {
+      _hostController.text = pairing.host;
+      _portController.text = '${pairing.port}';
+      _tokenController.text = pairing.token;
+      await _connect(pairing);
+    }
+  }
+
+  Future<void> _sendMessage() async {
+    final text = _messageController.text.trim();
+    final client = _client;
+    if (text.isEmpty || client == null) return;
+    try {
+      await client.sendMessage(text);
+      _messageController.clear();
+      await _refresh();
+    } catch (e) {
+      _snack('发送失败：$e');
+    }
+  }
+
+  Future<void> _upload() async {
+    final client = _client;
+    if (client == null) return;
+    final files = await FilePicker.pickFiles();
+    if (files.isEmpty) return;
+    final file = files.first;
+    setState(() {
+      _progress = 0;
+      _progressLabel = '正在上传 ${file.name}';
+    });
+    try {
+      await client.upload(file, (p) {
+        if (mounted) setState(() => _progress = p);
+      });
+      _snack('上传完成：${file.name}');
+    } catch (e) {
+      _snack('上传失败：$e');
+    } finally {
+      if (mounted) setState(() => _progress = null);
+    }
+  }
+
+  Future<void> _download(RemoteFile file) async {
+    final client = _client;
+    if (client == null) return;
+    setState(() {
+      _progress = 0;
+      _progressLabel = '正在下载 ${file.name}';
+    });
+    try {
+      final path = await client.download(file, widget.backend, (p) {
+        if (mounted) setState(() => _progress = p);
+      });
+      _snack('下载完成，保存在 $path');
+    } catch (e) {
+      _snack('下载失败：$e');
+    } finally {
+      if (mounted) setState(() => _progress = null);
+    }
+  }
+
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (_pairing == null) return _buildConnect(context);
     return ListView(
       padding: const EdgeInsets.all(16),
-      children: const [
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.phone_iphone, color: Colors.teal),
-            title: Text('测试程序 v1.0'),
-            subtitle: Text('用 Flutter 写的，一套代码跑 iPhone 和安卓'),
-          ),
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.link, color: Colors.green),
+            const SizedBox(width: 8),
+            Expanded(child: Text('已连接电脑 $_computerName（${_pairing!.host}:${_pairing!.port}）')),
+            TextButton(onPressed: _disconnect, child: const Text('断开')),
+          ],
         ),
-        SizedBox(height: 12),
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.lightbulb_outline, color: Colors.teal),
-            title: Text('接下来'),
-            subtitle: Text('你出思路，我写代码。想做什么功能，直接告诉我就行。'),
-          ),
+        if (_progress != null) ...[
+          const SizedBox(height: 12),
+          Text(_progressLabel),
+          const SizedBox(height: 4),
+          LinearProgressIndicator(value: _progress),
+        ],
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: _progress == null ? _upload : null,
+          icon: const Icon(Icons.upload_file),
+          label: const Text('选择文件上传到电脑'),
         ),
+        const Divider(height: 32),
+        Row(
+          children: [
+            const Text('电脑共享的文件', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
+          ],
+        ),
+        if (_files.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('暂无。在电脑端「选择文件」共享后，这里会出现。'),
+          ),
+        for (final f in _files)
+          ListTile(
+            leading: const Icon(Icons.insert_drive_file),
+            title: Text(f.name),
+            subtitle: Text(formatBytes(f.size)),
+            trailing: IconButton(
+              icon: const Icon(Icons.download),
+              onPressed: _progress == null ? () => _download(f) : null,
+            ),
+          ),
+        const Divider(height: 32),
+        const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        _MessageList(messages: _messages),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _messageController,
+                decoration: const InputDecoration(
+                  hintText: '发文字给电脑…',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _sendMessage(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(onPressed: _sendMessage, child: const Text('发送')),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnect(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text(
+          '先在电脑上打开「文件互传」→ 电脑模式 → 开启服务，\n然后用手机扫码配对（手机和电脑需同一 WiFi）。',
+        ),
+        const SizedBox(height: 16),
+        if (_canScan)
+          FilledButton.icon(
+            onPressed: _busy ? null : _scan,
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('扫码配对'),
+          ),
+        const SizedBox(height: 24),
+        const Text('或手动输入电脑端显示的信息：',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _hostController,
+          decoration: const InputDecoration(
+            labelText: '电脑 IP（如 192.168.1.10）',
+            border: OutlineInputBorder(),
+          ),
+          keyboardType: TextInputType.url,
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _portController,
+                decoration: const InputDecoration(
+                  labelText: '端口',
+                  border: OutlineInputBorder(),
+                ),
+                keyboardType: TextInputType.number,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextField(
+                controller: _tokenController,
+                decoration: const InputDecoration(
+                  labelText: '配对码（6 位数字）',
+                  border: OutlineInputBorder(),
+                ),
+                keyboardType: TextInputType.number,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _busy
+              ? null
+              : () {
+                  final host = _hostController.text.trim();
+                  final port = int.tryParse(_portController.text.trim()) ?? kServerPort;
+                  final token = _tokenController.text.trim();
+                  if (host.isEmpty || token.isEmpty) {
+                    _snack('请填写电脑 IP 和配对码');
+                    return;
+                  }
+                  _connect(Pairing(host: host, port: port, token: token));
+                },
+          child: Text(_busy ? '连接中…' : '连接电脑'),
+        ),
+      ],
+    );
+  }
+}
+
+class ScanPage extends StatefulWidget {
+  const ScanPage({super.key});
+
+  @override
+  State<ScanPage> createState() => _ScanPageState();
+}
+
+class _ScanPageState extends State<ScanPage> {
+  bool _handled = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('扫描电脑上的二维码')),
+      body: MobileScanner(
+        onDetect: (capture) {
+          if (_handled) return;
+          for (final barcode in capture.barcodes) {
+            final raw = barcode.rawValue;
+            if (raw == null) continue;
+            final pairing = Pairing.tryParseQr(raw);
+            if (pairing != null) {
+              _handled = true;
+              Navigator.of(context).pop(pairing);
+              return;
+            }
+          }
+        },
+      ),
+    );
+  }
+}
+
+class _MessageList extends StatelessWidget {
+  const _MessageList({required this.messages});
+
+  final List<ChatMessage> messages;
+
+  @override
+  Widget build(BuildContext context) {
+    if (messages.isEmpty) {
+      return const Text('暂无消息。');
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final m in messages)
+          Align(
+            alignment:
+                m.from == 'phone' ? Alignment.centerLeft : Alignment.centerRight,
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: m.from == 'phone'
+                    ? Theme.of(context).colorScheme.surfaceContainerHighest
+                    : Theme.of(context).colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '${m.from == 'phone' ? '手机' : '电脑'} ${formatTime(m.timeMs)}\n${m.text}',
+              ),
+            ),
+          ),
       ],
     );
   }

@@ -1,0 +1,103 @@
+import 'dart:convert';
+
+/// 一条文字消息。[from] 为 'phone'（手机发）或 'computer'（电脑发）。
+class ChatMessage {
+  ChatMessage({required this.from, required this.text, required this.timeMs});
+
+  final String from;
+  final String text;
+  final int timeMs;
+
+  Map<String, Object?> toJson() => {'from': from, 'text': text, 'time': timeMs};
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        from: json['from'] as String? ?? 'phone',
+        text: json['text'] as String? ?? '',
+        timeMs: (json['time'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// 电脑端共享给手机下载的文件。
+class SharedEntry {
+  SharedEntry({required this.id, required this.name, required this.size, required this.path});
+
+  final String id;
+  final String name;
+  final int size;
+  final String path;
+
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'size': size};
+}
+
+/// 手机端看到的电脑共享文件。
+class RemoteFile {
+  RemoteFile({required this.id, required this.name, required this.size});
+
+  final String id;
+  final String name;
+  final int size;
+
+  factory RemoteFile.fromJson(Map<String, dynamic> json) => RemoteFile(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        size: (json['size'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// 本机 received 文件夹里的文件。
+class ReceivedEntry {
+  ReceivedEntry({required this.name, required this.size, required this.path, required this.modifiedMs});
+
+  final String name;
+  final int size;
+  final String path;
+  final int modifiedMs;
+}
+
+/// 配对信息：电脑的局域网地址、端口和配对码。
+class Pairing {
+  Pairing({required this.host, required this.port, required this.token});
+
+  final String host;
+  final int port;
+  final String token;
+
+  Uri uri(String path, [Map<String, String>? query]) =>
+      Uri(scheme: 'http', host: host, port: port, path: path, queryParameters: query);
+
+  String toQrData() => jsonEncode({
+        'app': 'file-transfer',
+        'host': host,
+        'port': port,
+        'token': token,
+      });
+
+  static Pairing? tryParseQr(String raw) {
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (json['app'] != 'file-transfer') return null;
+      return Pairing(
+        host: json['host'] as String,
+        port: (json['port'] as num).toInt(),
+        token: json['token'] as String,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) {
+    return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
+  return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+}
+
+String formatTime(int ms) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ms);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}

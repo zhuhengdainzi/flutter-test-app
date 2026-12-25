@@ -1,30 +1,37 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-
 import 'package:flutter_demo/main.dart';
+import 'package:flutter_demo/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const TestApp());
+  testWidgets('启动页显示文件互传和两种模式', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const FileTransferApp());
+    await tester.pump();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(find.text('文件互传'), findsOneWidget);
+    expect(find.text('电脑模式'), findsOneWidget);
+    expect(find.text('手机模式'), findsOneWidget);
+    expect(find.text('开启服务'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pumpAndSettle();
+    await tester.tap(find.text('手机模式'));
+    await tester.pump();
+    expect(find.text('连接电脑'), findsOneWidget);
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('配对二维码内容可往返解析', () {
+    final pairing = Pairing(host: '192.168.1.10', port: 8765, token: '123456');
+    final parsed = Pairing.tryParseQr(pairing.toQrData());
+    expect(parsed, isNotNull);
+    expect(parsed!.host, '192.168.1.10');
+    expect(parsed.port, 8765);
+    expect(parsed.token, '123456');
+    expect(Pairing.tryParseQr('https://example.com'), isNull);
+  });
+
+  test('文件大小格式化', () {
+    expect(formatBytes(512), '512 B');
+    expect(formatBytes(2048), '2.0 KB');
+    expect(formatBytes(5 * 1024 * 1024), '5.0 MB');
   });
 }
