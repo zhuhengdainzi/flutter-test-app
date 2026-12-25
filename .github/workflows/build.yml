@@ -9,7 +9,7 @@ permissions:
   id-token: write
 jobs:
   ios:
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
