@@ -29,7 +29,7 @@ class TransferBackend {
 
   Future<List<ReceivedEntry>> listReceived() async => const [];
 
-  Future<String> saveToReceived(String name, Stream<List<int>> stream) async {
+  Future<String> saveToReceived(String name, Stream<List<int>> stream, {String? dirPath}) async {
     // 消费掉流，避免连接悬挂；Web 端暂不支持保存下载文件。
     await stream.drain<void>();
     throw UnsupportedError('Web 端暂不支持下载保存，请用手机 App');

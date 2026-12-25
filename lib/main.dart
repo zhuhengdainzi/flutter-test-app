@@ -496,8 +496,9 @@ class PhoneClient {
   Future<String> download(
     RemoteFile file,
     TransferBackend backend,
-    void Function(double) onProgress,
-  ) async {
+    void Function(double) onProgress, {
+    String? dirPath,
+  }) async {
     final request = http.Request('GET', pairing.uri('/download', {'id': file.id}));
     request.headers.addAll(_headers);
     final resp = await http.Client().send(request);
@@ -510,7 +511,7 @@ class PhoneClient {
       if (file.size > 0) onProgress(received / file.size);
       return chunk;
     });
-    return backend.saveToReceived(file.name, counting);
+    return backend.saveToReceived(file.name, counting, dirPath: dirPath);
   }
 }
 
@@ -537,6 +538,7 @@ class _PhonePageState extends State<PhonePage> {
   Timer? _pollTimer;
   bool _online = true;
   int _failCount = 0;
+  String? _saveDir;
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -566,6 +568,7 @@ class _PhonePageState extends State<PhonePage> {
 
   Future<void> _restorePairing() async {
     final prefs = await SharedPreferences.getInstance();
+    if (mounted) setState(() => _saveDir = prefs.getString('save_dir'));
     final host = prefs.getString('pair_host');
     final port = prefs.getInt('pair_port');
     final token = prefs.getString('pair_token');
@@ -757,6 +760,26 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  Future<void> _chooseSaveDir() async {
+    // ignore: deprecated_member_use
+    final dir = await FilePicker.getDirectoryPath(
+      dialogTitle: '选择收到文件的存放文件夹',
+    );
+    if (dir == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('save_dir', dir);
+    if (mounted) {
+      setState(() => _saveDir = dir);
+      _snack('下载将保存到：$dir');
+    }
+  }
+
+  Future<void> _resetSaveDir() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('save_dir');
+    if (mounted) setState(() => _saveDir = null);
+  }
+
   Future<void> _download(RemoteFile file) async {
     final client = _client;
     if (client == null) return;
@@ -768,7 +791,7 @@ class _PhonePageState extends State<PhonePage> {
       final liveClient = await _ensureConnected();
       final path = await liveClient.download(file, widget.backend, (p) {
         if (mounted) setState(() => _progress = p);
-      });
+      }, dirPath: _saveDir);
       _snack('下载完成，保存在 $path');
     } catch (e) {
       _snack('下载失败：$e');
@@ -841,6 +864,24 @@ class _PhonePageState extends State<PhonePage> {
                 label: const Text('发照片到电脑'),
               ),
             ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            const Icon(Icons.folder_open),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _saveDir == null
+                    ? '下载保存位置：App 默认文件夹（received）'
+                    : '下载保存位置：$_saveDir',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            TextButton(onPressed: _chooseSaveDir, child: const Text('选择文件夹')),
+            if (_saveDir != null)
+              TextButton(onPressed: _resetSaveDir, child: const Text('恢复默认')),
           ],
         ),
         const Divider(height: 32),

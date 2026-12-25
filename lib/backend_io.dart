@@ -143,8 +143,15 @@ class TransferBackend {
   }
 
   /// 把下载流保存到 received 文件夹，返回保存路径（重名自动加序号）。
-  Future<String> saveToReceived(String name, Stream<List<int>> stream) async {
-    final dir = await _receivedDir();
+  Future<String> saveToReceived(
+    String name,
+    Stream<List<int>> stream, {
+    String? dirPath,
+  }) async {
+    final dir = dirPath == null || dirPath.isEmpty
+        ? await _receivedDir()
+        : Directory(dirPath);
+    if (!await dir.exists()) await dir.create(recursive: true);
     final file = await _uniqueFile(dir, _sanitize(name));
     final sink = file.openWrite();
     try {
