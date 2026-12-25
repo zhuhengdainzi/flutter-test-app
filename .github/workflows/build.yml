@@ -1,0 +1,56 @@
+name: Build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Regenerate binary assets (icons, gradle wrapper) not stored in git
+        run: flutter create --platforms=android,ios --project-name flutter_demo --org cn.hengnuoan .
+      - run: flutter pub get
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign
+      - name: Package IPA (unsigned, for sideloading)
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r test-app-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa-unsigned
+          path: test-app-unsigned.ipa
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" test-app-unsigned.ipa \
+            --title "测试程序 build ${{ github.run_number }}" \
+            --notes "未签名 IPA，需用 SideStore/AltStore 以自己的 Apple ID 签名后侧载安装。" \
+            || gh release upload "build-${{ github.run_number }}" test-app-unsigned.ipa --clobber
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Regenerate binary assets (icons, gradle wrapper) not stored in git
+        run: flutter create --platforms=android,ios --project-name flutter_demo --org cn.hengnuoan .
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
