@@ -387,7 +387,7 @@ class _ComputerPageState extends State<ComputerPage> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: QrImageView(
-                data: Pairing(host: ip, port: kServerPort, token: _token).toQrData(),
+                data: Pairing(host: ip, hosts: _ips, port: kServerPort, token: _token).toQrData(),
                 size: 220,
               ),
             ),
@@ -397,7 +397,7 @@ class _ComputerPageState extends State<ComputerPage> {
           if (_ips.length > 1) ...[
             const SizedBox(height: 8),
             const Center(
-                child: Text('连不上？点下面换一个地址（二维码会跟着变）')),
+                child: Text('二维码已包含全部地址，手机自动选能通的（含 Tailscale 异地地址）')),
             const SizedBox(height: 4),
             Wrap(
               alignment: WrapAlignment.center,
@@ -405,7 +405,7 @@ class _ComputerPageState extends State<ComputerPage> {
               children: [
                 for (final addr in _ips)
                   ChoiceChip(
-                    label: Text(addr),
+                    label: Text(addr.startsWith('100.') ? '$addr（Tailscale 异地）' : addr),
                     selected: addr == ip,
                     onSelected: (_) => setState(() => _selectedIp = addr),
                   ),
@@ -662,26 +662,53 @@ class _PhonePageState extends State<PhonePage> {
     final host = prefs.getString('pair_host');
     final port = prefs.getInt('pair_port');
     final token = prefs.getString('pair_token');
+    final hostsJson = prefs.getString('pair_hosts');
     if (host != null && port != null && token != null) {
       _hostController.text = host;
       _portController.text = '$port';
       _tokenController.text = token;
-      await _connect(Pairing(host: host, port: port, token: token), quiet: true);
+      await _connect(
+        Pairing(
+          host: host,
+          port: port,
+          token: token,
+          hosts: hostsJson == null
+              ? null
+              : [for (final h in jsonDecode(hostsJson) as List) '$h'],
+        ),
+        quiet: true,
+      );
     }
   }
 
-  Future<void> _connect(Pairing pairing, {bool quiet = false}) async {
+  Future<void> _connect(Pairing pairingIn, {bool quiet = false}) async {
+    var pairing = pairingIn;
     setState(() => _busy = true);
     try {
-      final name = await PhoneClient(pairing).ping();
+      // 依次试每个地址（局域网优先，Tailscale 异地兜底）
+      Pairing? connected;
+      String? name;
+      Object? lastError;
+      for (final h in pairing.hosts) {
+        try {
+          name = await PhoneClient(pairing.withHost(h)).ping();
+          connected = pairing.withHost(h);
+          break;
+        } catch (e) {
+          lastError = e;
+        }
+      }
+      if (connected == null) throw lastError ?? Exception('连接失败');
+      pairing = connected;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('pair_host', pairing.host);
+      await prefs.setString('pair_hosts', jsonEncode(pairing.hosts));
       await prefs.setInt('pair_port', pairing.port);
       await prefs.setString('pair_token', pairing.token);
       if (!mounted) return;
       setState(() {
         _pairing = pairing;
-        _computerName = name;
+        _computerName = name ?? '电脑';
       });
       _startPolling();
       await _refresh();
@@ -765,6 +792,27 @@ class _PhonePageState extends State<PhonePage> {
         if (attempt < 2) {
           await Future<void>.delayed(const Duration(seconds: 1));
         }
+      }
+    }
+    // 当前地址不通时，试其他地址（局域网 <-> Tailscale 自动切换）
+    final pairing = _pairing;
+    if (pairing != null) {
+      for (final h in pairing.hosts) {
+        if (h == pairing.host) continue;
+        try {
+          await PhoneClient(pairing.withHost(h)).ping();
+          if (mounted) {
+            setState(() {
+              _pairing = pairing.withHost(h);
+              _online = true;
+              _failCount = 0;
+            });
+            _snack(h.startsWith('100.')
+                ? '已通过 Tailscale 异地连接电脑'
+                : '已重新连接电脑');
+          }
+          return PhoneClient(pairing.withHost(h));
+        } catch (_) {}
       }
     }
     if (mounted) setState(() => _online = false);

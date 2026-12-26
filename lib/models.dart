@@ -54,13 +54,22 @@ class ReceivedEntry {
   final int modifiedMs;
 }
 
-/// 配对信息：电脑的局域网地址、端口和配对码。
+/// 配对信息：电脑的地址（可多个：局域网 + Tailscale）、端口和配对码。
 class Pairing {
-  Pairing({required this.host, required this.port, required this.token});
+  Pairing({
+    required this.host,
+    required this.port,
+    required this.token,
+    List<String>? hosts,
+  }) : hosts = hosts ?? [host];
 
   final String host;
+  final List<String> hosts;
   final int port;
   final String token;
+
+  Pairing withHost(String h) =>
+      Pairing(host: h, port: port, token: token, hosts: hosts);
 
   Uri uri(String path, [Map<String, String>? query]) =>
       Uri(scheme: 'http', host: host, port: port, path: path, queryParameters: query);
@@ -68,6 +77,7 @@ class Pairing {
   String toQrData() => jsonEncode({
         'app': 'file-transfer',
         'host': host,
+        'hosts': hosts,
         'port': port,
         'token': token,
       });
@@ -78,6 +88,9 @@ class Pairing {
       if (json['app'] != 'file-transfer') return null;
       return Pairing(
         host: json['host'] as String,
+        hosts: [
+          for (final h in (json['hosts'] as List? ?? [json['host']])) '$h',
+        ],
         port: (json['port'] as num).toInt(),
         token: json['token'] as String,
       );

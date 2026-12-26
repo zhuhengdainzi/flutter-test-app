@@ -51,7 +51,7 @@ class TransferBackend {
       const virtualKeys = [
         'vmware', 'virtualbox', 'hyper-v', 'vethernet', 'docker', 'wsl',
         'tap', 'tun', 'loopback', 'bluetooth', 'virtual', 'host-only',
-        'nat', 'zerotier', 'tailscale', 'vpn',
+        'nat', 'zerotier', 'vpn',
       ];
       if (virtualKeys.any(n.contains)) v += 100;
       if (n.contains('wlan') || n.contains('wi-fi') || n.contains('wifi') ||
@@ -62,7 +62,10 @@ class TransferBackend {
           n.contains('eth0')) {
         v -= 15;
       }
-      if (ip.startsWith('192.168.')) {
+      if (n.contains('tailscale') || ip.startsWith('100.')) {
+        // Tailscale 地址：异地互传用，排在局域网之后、虚拟网卡之前
+        v += 3;
+      } else if (ip.startsWith('192.168.')) {
         v += 0;
       } else if (ip.startsWith('10.')) {
         v += 5;
