@@ -427,6 +427,18 @@ class _ComputerPageState extends State<ComputerPage> {
               fontSize: 13,
             ),
           ),
+          if (!_ips.any((a) => a.startsWith('100.')))
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.download),
+                label: const Text('下载 Tailscale（免费，异地互传用）'),
+                onPressed: () => launchUrl(
+                  Uri.parse('https://tailscale.com/download'),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+            ),
         ],
         if (_running && ip != null) ...[
           const SizedBox(height: 16),
