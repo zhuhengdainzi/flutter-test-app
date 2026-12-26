@@ -32,8 +32,32 @@ class FileTransferApp extends StatelessWidget {
       title: '文件互传',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB)),
         useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFFF4F6FB),
+        cardTheme: CardThemeData(
+          elevation: 0,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: Colors.blueGrey.shade100),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
       ),
       home: const HomePage(),
     );
@@ -151,8 +175,18 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('文件互传'),
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        title: const Text('文件互传',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        iconTheme: const IconThemeData(color: Colors.white),
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xFF2563EB), Color(0xFF0891B2)],
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+            ),
+          ),
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.system_update),
@@ -220,7 +254,7 @@ class _ComputerPageState extends State<ComputerPage> {
   void initState() {
     super.initState();
     _refreshLocal();
-    _statusTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_running) return;
       final online = widget.backend.phoneOnline;
       if (online != _wasPhoneOnline) {
@@ -377,6 +411,20 @@ class _ComputerPageState extends State<ComputerPage> {
             ),
           ),
         ],
+        if (_running) ...[
+          const SizedBox(height: 8),
+          Text(
+            _ips.any((a) => a.startsWith('100.'))
+                ? '已检测到 Tailscale 地址，异地可连接'
+                : '未检测到 Tailscale 地址：异地互传需电脑和手机都打开 Tailscale',
+            style: TextStyle(
+              color: _ips.any((a) => a.startsWith('100.'))
+                  ? Colors.green.shade700
+                  : Colors.orange.shade800,
+              fontSize: 13,
+            ),
+          ),
+        ],
         if (_running && ip != null) ...[
           const SizedBox(height: 16),
           Center(
@@ -387,7 +435,7 @@ class _ComputerPageState extends State<ComputerPage> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: QrImageView(
-                data: Pairing(host: ip, hosts: _ips, port: kServerPort, token: _token).toQrData(),
+                data: Pairing(host: ip, hosts: _ips.where((a) => a.startsWith('192.168.') || a.startsWith('100.') || a.startsWith('10.')).take(4).toList(), port: kServerPort, token: _token).toQrData(),
                 size: 220,
               ),
             ),
@@ -514,7 +562,7 @@ class PhoneClient {
   Future<String> ping() async {
     final resp = await http
         .get(pairing.uri('/ping'), headers: _headers)
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 3));
     if (resp.statusCode != 200) {
       throw Exception('连接失败（${resp.statusCode}），配对码可能不正确');
     }
@@ -1201,7 +1249,8 @@ class _MessageList extends StatelessWidget {
                 color: m.from == 'phone'
                     ? Theme.of(context).colorScheme.surfaceContainerHighest
                     : Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 6, offset: const Offset(0, 2))],
               ),
               child: GestureDetector(
                 onTap: () async {

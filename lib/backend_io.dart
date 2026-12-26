@@ -35,7 +35,7 @@ class TransferBackend {
   /// 手机是否在线：12 秒内有请求（手机每 4 秒轮询一次）。
   bool get phoneOnline =>
       _lastPhoneSeenMs > 0 &&
-      DateTime.now().millisecondsSinceEpoch - _lastPhoneSeenMs < 12000;
+      DateTime.now().millisecondsSinceEpoch - _lastPhoneSeenMs < 9000;
   List<ChatMessage> get serverMessages => List.unmodifiable(_messages);
 
   /// 本机局域网 IPv4 地址。按网卡类型排序：真实 WiFi/以太网优先，
