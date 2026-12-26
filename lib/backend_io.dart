@@ -109,7 +109,27 @@ class TransferBackend {
   }
 
   /// 电脑端发文字给手机（手机轮询 /messages 时能看到）。
+  void addPhoneMessage(String text) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_messages.isNotEmpty &&
+        _messages.last.from == 'phone' &&
+        _messages.last.text == text &&
+        now - _messages.last.timeMs < 3000) {
+      return;
+    }
+    _messages.add(ChatMessage(from: 'phone', text: text, timeMs: now));
+    _onChanged();
+  }
+
   void addServerMessage(String text) {
+    // 防重复：2 秒内相同内容只记一次
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_messages.isNotEmpty &&
+        _messages.last.from == 'computer' &&
+        _messages.last.text == text &&
+        now - _messages.last.timeMs < 2000) {
+      return;
+    }
     _messages.add(ChatMessage(
       from: 'computer',
       text: text,
@@ -226,11 +246,18 @@ class TransferBackend {
           final body = await utf8.decoder.bind(request).join();
           final text = (jsonDecode(body) as Map<String, dynamic>)['text'] as String? ?? '';
           if (text.trim().isNotEmpty) {
-            _messages.add(ChatMessage(
-              from: 'phone',
-              text: text,
-              timeMs: DateTime.now().millisecondsSinceEpoch,
-            ));
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            final dup = _messages.isNotEmpty &&
+                _messages.last.from == 'phone' &&
+                _messages.last.text == text &&
+                nowMs - _messages.last.timeMs < 2000;
+            if (!dup) {
+              _messages.add(ChatMessage(
+                from: 'phone',
+                text: text,
+                timeMs: nowMs,
+              ));
+            }
             _onChanged();
           }
           await _json(response, HttpStatus.ok, {'ok': true});

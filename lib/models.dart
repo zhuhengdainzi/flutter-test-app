@@ -1,12 +1,27 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 /// 一条文字消息。[from] 为 'phone'（手机发）或 'computer'（电脑发）。
 class ChatMessage {
-  ChatMessage({required this.from, required this.text, required this.timeMs});
+  ChatMessage({
+    required this.from,
+    required this.text,
+    required this.timeMs,
+    this.kind = 'text',
+    this.fileName,
+    this.fileSize,
+    this.imageBytes,
+  });
 
   final String from;
   final String text;
   final int timeMs;
+
+  /// text / image / file
+  final String kind;
+  final String? fileName;
+  final int? fileSize;
+  final Uint8List? imageBytes;
 
   Map<String, Object?> toJson() => {'from': from, 'text': text, 'time': timeMs};
 

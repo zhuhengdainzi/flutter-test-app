@@ -306,6 +306,7 @@ class _ComputerPageState extends State<ComputerPage> {
   }
 
   Future<void> _connectRelay() async {
+    if (_relay != null) return;
     if (_relayRoom.isEmpty) await _loadRelayIdentity();
     try {
       final session = await RelaySession.connect(
@@ -314,7 +315,7 @@ class _ComputerPageState extends State<ComputerPage> {
         role: 'computer',
       );
       session.onText = (text, timeMs) {
-        widget.backend.addServerMessage(text);
+        widget.backend.addPhoneMessage(text);
         if (mounted) {
           setState(() {});
           _snack('收到手机消息（异地）');
@@ -776,6 +777,7 @@ class _PhonePageState extends State<PhonePage> {
   String? _saveDir;
   RelaySession? _relay;
   bool _viaRelay = false;
+  List<Map<String, dynamic>> _devices = [];
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -803,7 +805,84 @@ class _PhonePageState extends State<PhonePage> {
     super.dispose();
   }
 
+  Future<void> _loadDevices() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('devices');
+    if (raw != null && mounted) {
+      setState(() => _devices = [
+            for (final d in jsonDecode(raw) as List)
+              d as Map<String, dynamic>,
+          ]);
+    }
+  }
+
+  Future<void> _saveDevice(Pairing pairing, String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = pairing.relayRoom ?? pairing.host;
+    final existing = _devices.where((d) => d['key'] == key).toList();
+    final deviceName =
+        existing.isNotEmpty ? existing.first['name'] as String : name;
+    _devices = [
+      {
+        'key': key,
+        'name': deviceName,
+        'host': pairing.host,
+        'hosts': pairing.hosts,
+        'port': pairing.port,
+        'token': pairing.token,
+        'relayRoom': pairing.relayRoom,
+        'relayKey': pairing.relayKey,
+      },
+      ..._devices.where((d) => d['key'] != key),
+    ];
+    await prefs.setString('devices', jsonEncode(_devices));
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _renameDevice(Map<String, dynamic> device) async {
+    final controller = TextEditingController(text: device['name'] as String);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('设备重命名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '例如：家里电脑'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    device['name'] = name;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('devices', jsonEncode(_devices));
+    if (mounted) {
+      setState(() {
+        if (_pairing != null) _computerName = name;
+      });
+    }
+  }
+
+  Pairing _pairingOf(Map<String, dynamic> d) => Pairing(
+        host: d['host'] as String,
+        hosts: [for (final h in (d['hosts'] as List? ?? [])) '$h'],
+        port: (d['port'] as num).toInt(),
+        token: d['token'] as String,
+        relayRoom: d['relayRoom'] as String?,
+        relayKey: d['relayKey'] as String?,
+      );
+
   Future<void> _restorePairing() async {
+    await _loadDevices();
     final prefs = await SharedPreferences.getInstance();
     if (mounted) setState(() => _saveDir = prefs.getString('save_dir'));
     final host = prefs.getString('pair_host');
@@ -890,6 +969,7 @@ class _PhonePageState extends State<PhonePage> {
       });
       _startPolling();
       await _refresh();
+      await _saveDevice(pairing, name ?? '电脑');
       if (!quiet) _snack('已连接电脑 $name');
     } catch (e) {
       if (!quiet) _snack('连接失败：$e\n请确认电脑已开启服务、手机和电脑同一 WiFi');
@@ -900,12 +980,16 @@ class _PhonePageState extends State<PhonePage> {
 
   void _setupPhoneRelay(RelaySession session) {
     session.onText = (text, timeMs) {
-      if (mounted) {
-        setState(() => _messages = [
-              ..._messages,
-              ChatMessage(from: 'computer', text: text, timeMs: timeMs),
-            ]);
-      }
+      if (!mounted) return;
+      final dup = _messages.isNotEmpty &&
+          _messages.last.from == 'computer' &&
+          _messages.last.text == text &&
+          (timeMs - _messages.last.timeMs).abs() < 3000;
+      if (dup) return;
+      setState(() => _messages = [
+            ..._messages,
+            ChatMessage(from: 'computer', text: text, timeMs: timeMs),
+          ]);
     };
     session.onPresence = (online) {
       if (mounted) {
@@ -937,7 +1021,9 @@ class _PhonePageState extends State<PhonePage> {
           role: 'phone',
         );
         _setupPhoneRelay(session);
+        final old = _relay;
         _relay = session;
+        old?.close();
         if (mounted) {
           setState(() => _online = session.peerOnline);
           _snack('异地连接已恢复');
@@ -1119,6 +1205,14 @@ class _PhonePageState extends State<PhonePage> {
           if (mounted) setState(() => _progress = p);
         });
       }
+      _addLocalBubble(ChatMessage(
+        from: 'phone',
+        text: file.name,
+        timeMs: DateTime.now().millisecondsSinceEpoch,
+        kind: 'file',
+        fileName: file.name,
+        fileSize: file.lengthSync() ?? await file.length(),
+      ));
       _snack('上传完成：${file.name}');
     } catch (e) {
       _snack('上传失败：$e');
@@ -1162,6 +1256,15 @@ class _PhonePageState extends State<PhonePage> {
           );
         }
         done++;
+        _addLocalBubble(ChatMessage(
+          from: 'phone',
+          text: photo.name,
+          timeMs: DateTime.now().millisecondsSinceEpoch,
+          kind: 'image',
+          fileName: photo.name,
+          fileSize: total,
+          imageBytes: await photo.readAsBytes(),
+        ));
       }
       _snack('照片上传完成，共 $done 张（在电脑 received 文件夹）');
     } catch (e) {
@@ -1169,6 +1272,10 @@ class _PhonePageState extends State<PhonePage> {
     } finally {
       if (mounted) setState(() => _progress = null);
     }
+  }
+
+  void _addLocalBubble(ChatMessage m) {
+    if (mounted) setState(() => _messages = [..._messages, m]);
   }
 
   Future<void> _takePhoto() async {
@@ -1197,6 +1304,15 @@ class _PhonePageState extends State<PhonePage> {
           if (mounted) setState(() => _progress = p);
         });
       }
+      _addLocalBubble(ChatMessage(
+        from: 'phone',
+        text: photo.name,
+        timeMs: DateTime.now().millisecondsSinceEpoch,
+        kind: 'image',
+        fileName: photo.name,
+        fileSize: total,
+        imageBytes: await photo.readAsBytes(),
+      ));
       _snack('照片已发送到电脑');
     } catch (e) {
       _snack('照片发送失败：$e');
@@ -1426,12 +1542,35 @@ class _PhonePageState extends State<PhonePage> {
         const Text(
           '先在电脑上打开「文件互传」→ 电脑模式 → 开启服务，\n然后用手机扫码配对。同一 WiFi 直连，不在同一 WiFi 自动异地连接。',
         ),
+        if (_devices.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          const Text('我的电脑（点一下连接，任何地方都行）',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          for (final d in _devices)
+            Card(
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF2563EB),
+                  child: Icon(Icons.computer, color: Colors.white),
+                ),
+                title: Text(d['name'] as String),
+                subtitle: const Text('点击连接'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.edit),
+                  tooltip: '重命名',
+                  onPressed: () => _renameDevice(d),
+                ),
+                onTap: _busy ? null : () => _connect(_pairingOf(d)),
+              ),
+            ),
+        ],
         const SizedBox(height: 16),
         if (_canScan)
           FilledButton.icon(
             onPressed: _busy ? null : _scan,
             icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('扫码配对'),
+            label: const Text('扫码配对新电脑'),
           ),
         const SizedBox(height: 24),
         const Text('或手动输入电脑端显示的信息：',
@@ -1594,8 +1733,61 @@ class _MessageList extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              SelectableText(m.text,
-                  style: const TextStyle(fontSize: 16, height: 1.35)),
+              if (m.kind == 'image' && m.imageBytes != null)
+                GestureDetector(
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => Dialog(
+                      insetPadding: const EdgeInsets.all(12),
+                      child: InteractiveViewer(
+                        child: Image.memory(m.imageBytes!),
+                      ),
+                    ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      m.imageBytes!,
+                      width: 200,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                )
+              else if (m.kind == 'file')
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(Icons.insert_drive_file,
+                          color: Color(0xFF2563EB), size: 28),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(m.fileName ?? m.text,
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
+                          Text(
+                            m.fileSize == null
+                                ? ''
+                                : formatBytes(m.fileSize!),
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              else
+                SelectableText(m.text,
+                    style: const TextStyle(fontSize: 16, height: 1.35)),
               const SizedBox(height: 2),
               Text(formatTime(m.timeMs),
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
