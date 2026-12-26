@@ -34,4 +34,6 @@ class TransferBackend {
     await stream.drain<void>();
     throw UnsupportedError('Web 端暂不支持下载保存，请用手机 App');
   }
+
+  Stream<List<int>> readFileStream(String path) => const Stream.empty();
 }

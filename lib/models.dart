@@ -61,15 +61,25 @@ class Pairing {
     required this.port,
     required this.token,
     List<String>? hosts,
+    this.relayRoom,
+    this.relayKey,
   }) : hosts = hosts ?? [host];
 
   final String host;
   final List<String> hosts;
+  final String? relayRoom;
+  final String? relayKey;
   final int port;
   final String token;
 
-  Pairing withHost(String h) =>
-      Pairing(host: h, port: port, token: token, hosts: hosts);
+  Pairing withHost(String h) => Pairing(
+        host: h,
+        port: port,
+        token: token,
+        hosts: hosts,
+        relayRoom: relayRoom,
+        relayKey: relayKey,
+      );
 
   Uri uri(String path, [Map<String, String>? query]) =>
       Uri(scheme: 'http', host: host, port: port, path: path, queryParameters: query);
@@ -78,6 +88,8 @@ class Pairing {
         'app': 'file-transfer',
         'host': host,
         'hosts': hosts,
+        'relayRoom': relayRoom,
+        'relayKey': relayKey,
         'port': port,
         'token': token,
       });
@@ -91,6 +103,8 @@ class Pairing {
         hosts: [
           for (final h in (json['hosts'] as List? ?? [json['host']])) '$h',
         ],
+        relayRoom: json['relayRoom'] as String?,
+        relayKey: json['relayKey'] as String?,
         port: (json['port'] as num).toInt(),
         token: json['token'] as String,
       );

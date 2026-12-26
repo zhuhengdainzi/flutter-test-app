@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'backend_stub.dart' if (dart.library.io) 'backend_io.dart';
+import 'relay_stub.dart' if (dart.library.io) 'relay_io.dart';
 import 'models.dart';
 
 const int kServerPort = 8765;
@@ -245,6 +246,9 @@ class _ComputerPageState extends State<ComputerPage> {
   Timer? _statusTimer;
   bool _wasPhoneOnline = false;
   int _tick = 0;
+  RelaySession? _relay;
+  String _relayRoom = '';
+  String _relayKey = '';
 
   static String _newToken() =>
       (100000 + Random.secure().nextInt(900000)).toString();
@@ -255,6 +259,7 @@ class _ComputerPageState extends State<ComputerPage> {
   void initState() {
     super.initState();
     _refreshLocal();
+    _loadRelayIdentity();
     _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_running) return;
       // 每 10 秒刷新一次本机地址（Tailscale 后打开也能及时出现）
@@ -277,6 +282,91 @@ class _ComputerPageState extends State<ComputerPage> {
     super.dispose();
   }
 
+  Future<void> _loadRelayIdentity() async {
+    final prefs = await SharedPreferences.getInstance();
+    var room = prefs.getString('relay_room');
+    var key = prefs.getString('relay_key');
+    if (room == null || key == null) {
+      final rand = Random.secure();
+      String hex(int n) => [
+            for (var i = 0; i < n; i++)
+              rand.nextInt(256).toRadixString(16).padLeft(2, '0'),
+          ].join();
+      room = hex(16);
+      key = hex(32);
+      await prefs.setString('relay_room', room);
+      await prefs.setString('relay_key', key);
+    }
+    if (mounted) {
+      setState(() {
+        _relayRoom = room!;
+        _relayKey = key!;
+      });
+    }
+  }
+
+  Future<void> _connectRelay() async {
+    if (_relayRoom.isEmpty) await _loadRelayIdentity();
+    try {
+      final session = await RelaySession.connect(
+        room: _relayRoom,
+        key: _relayKey,
+        role: 'computer',
+      );
+      session.onText = (text, timeMs) {
+        widget.backend.addServerMessage(text);
+        if (mounted) {
+          setState(() {});
+          _snack('收到手机消息（异地）');
+        }
+      };
+      session.onPresence = (online) {
+        if (mounted) {
+          _snack(online ? '手机已通过异地连接' : '手机异地连接已断开');
+          setState(() {});
+        }
+      };
+      session.onIncomingFile = (name, data, size) async {
+        final path = await widget.backend.saveToReceived(name, data);
+        await _refreshLocal();
+        if (mounted) _snack('收到文件（异地）：$name');
+        return path;
+      };
+      session.sharedFilesProvider =
+          () => [for (final f in _shared) f.toJson()];
+      session.messagesProvider =
+          () => [for (final m in widget.backend.serverMessages) m.toJson()];
+      session.onDownloadRequest = (fileId) async {
+        for (final f in _shared) {
+          if (f.id == fileId) {
+            await session.sendFileStream(
+              f.name,
+              widget.backend.readFileStream(f.path),
+              f.size,
+              (_) {},
+            );
+            break;
+          }
+        }
+      };
+      session.onDisconnected = () {
+        _relay = null;
+        // 服务还开着就自动重连中转
+        if (_running) {
+          Future<void>.delayed(const Duration(seconds: 5), () {
+            if (_running && _relay == null) _connectRelay();
+          });
+        }
+      };
+      _relay = session;
+    } catch (_) {
+      // 中转连不上不影响局域网，稍后重试
+      Future<void>.delayed(const Duration(seconds: 10), () {
+        if (_running && _relay == null) _connectRelay();
+      });
+    }
+  }
+
   Future<void> _refreshLocal() async {
     if (!widget.backend.supported) return;
     final ips = await widget.backend.localIps();
@@ -295,6 +385,8 @@ class _ComputerPageState extends State<ComputerPage> {
     setState(() => _busy = true);
     try {
       if (_running) {
+        await _relay?.close();
+        _relay = null;
         await widget.backend.stopServer();
       } else {
         await widget.backend.startServer(
@@ -309,6 +401,7 @@ class _ComputerPageState extends State<ComputerPage> {
           },
         );
         await _refreshLocal();
+        _connectRelay();
       }
     } catch (e) {
       _snack('启动失败：$e（端口 $kServerPort 可能被占用）');
@@ -337,6 +430,7 @@ class _ComputerPageState extends State<ComputerPage> {
     final text = _replyController.text.trim();
     if (text.isEmpty) return;
     widget.backend.addServerMessage(text);
+    if (_relay?.peerOnline == true) _relay!.sendText(text);
     _replyController.clear();
     setState(() {});
   }
@@ -417,28 +511,16 @@ class _ComputerPageState extends State<ComputerPage> {
         if (_running) ...[
           const SizedBox(height: 8),
           Text(
-            _ips.any((a) => a.startsWith('100.'))
-                ? '已检测到 Tailscale 地址，异地可连接'
-                : '未检测到 Tailscale 地址：异地互传需电脑和手机都打开 Tailscale',
+            _relay != null
+                ? '异地互传已开启：手机不在同一 WiFi 也能连接'
+                : '异地互传连接中…（同一 WiFi 直连不受影响）',
             style: TextStyle(
-              color: _ips.any((a) => a.startsWith('100.'))
+              color: _relay != null
                   ? Colors.green.shade700
                   : Colors.orange.shade800,
               fontSize: 13,
             ),
           ),
-          if (!_ips.any((a) => a.startsWith('100.')))
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                icon: const Icon(Icons.download),
-                label: const Text('下载 Tailscale（免费，异地互传用）'),
-                onPressed: () => launchUrl(
-                  Uri.parse('https://tailscale.com/download'),
-                  mode: LaunchMode.externalApplication,
-                ),
-              ),
-            ),
         ],
         if (_running && ip != null) ...[
           const SizedBox(height: 16),
@@ -450,7 +532,7 @@ class _ComputerPageState extends State<ComputerPage> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: QrImageView(
-                data: Pairing(host: ip, hosts: _ips.where((a) => a.startsWith('192.168.') || a.startsWith('100.') || a.startsWith('10.')).take(4).toList(), port: kServerPort, token: _token).toQrData(),
+                data: Pairing(host: ip, hosts: _ips.where((a) => a.startsWith('192.168.') || a.startsWith('100.') || a.startsWith('10.')).take(4).toList(), port: kServerPort, token: _token, relayRoom: _relayRoom, relayKey: _relayKey).toQrData(),
                 size: 220,
               ),
             ),
@@ -692,6 +774,8 @@ class _PhonePageState extends State<PhonePage> {
   bool _online = true;
   int _failCount = 0;
   String? _saveDir;
+  RelaySession? _relay;
+  bool _viaRelay = false;
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -726,6 +810,8 @@ class _PhonePageState extends State<PhonePage> {
     final port = prefs.getInt('pair_port');
     final token = prefs.getString('pair_token');
     final hostsJson = prefs.getString('pair_hosts');
+    final relayRoom = prefs.getString('pair_relay_room');
+    final relayKey = prefs.getString('pair_relay_key');
     if (host != null && port != null && token != null) {
       _hostController.text = host;
       _portController.text = '$port';
@@ -738,6 +824,8 @@ class _PhonePageState extends State<PhonePage> {
           hosts: hostsJson == null
               ? null
               : [for (final h in jsonDecode(hostsJson) as List) '$h'],
+          relayRoom: relayRoom,
+          relayKey: relayKey,
         ),
         quiet: true,
       );
@@ -761,6 +849,29 @@ class _PhonePageState extends State<PhonePage> {
           lastError = e;
         }
       }
+      if (connected == null &&
+          pairing.relayRoom != null &&
+          pairing.relayKey != null) {
+        // 局域网连不上，走异地中转
+        final session = await RelaySession.connect(
+          room: pairing.relayRoom!,
+          key: pairing.relayKey!,
+          role: 'phone',
+        );
+        // 等电脑在线确认（最多 4 秒）
+        for (var i = 0; i < 20 && !session.peerOnline; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        if (!session.peerOnline) {
+          await session.close();
+          throw Exception('电脑不在线：请确认电脑端软件已开启服务');
+        }
+        _setupPhoneRelay(session);
+        _relay = session;
+        _viaRelay = true;
+        connected = pairing;
+        name = '电脑（异地）';
+      }
       if (connected == null) throw lastError ?? Exception('连接失败');
       pairing = connected;
       final prefs = await SharedPreferences.getInstance();
@@ -768,6 +879,10 @@ class _PhonePageState extends State<PhonePage> {
       await prefs.setString('pair_hosts', jsonEncode(pairing.hosts));
       await prefs.setInt('pair_port', pairing.port);
       await prefs.setString('pair_token', pairing.token);
+      if (pairing.relayRoom != null) {
+        await prefs.setString('pair_relay_room', pairing.relayRoom!);
+        await prefs.setString('pair_relay_key', pairing.relayKey!);
+      }
       if (!mounted) return;
       setState(() {
         _pairing = pairing;
@@ -783,8 +898,61 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  void _setupPhoneRelay(RelaySession session) {
+    session.onText = (text, timeMs) {
+      if (mounted) {
+        setState(() => _messages = [
+              ..._messages,
+              ChatMessage(from: 'computer', text: text, timeMs: timeMs),
+            ]);
+      }
+    };
+    session.onPresence = (online) {
+      if (mounted) {
+        setState(() => _online = online);
+        if (!online) _snack('电脑已掉线');
+      }
+    };
+    session.onIncomingFile = (name, data, size) =>
+        widget.backend.saveToReceived(name, data, dirPath: _saveDir);
+    session.onDisconnected = () {
+      if (mounted && _viaRelay) {
+        setState(() => _online = false);
+        _snack('异地连接已断开，正在自动重连…');
+        _reconnectRelay();
+      }
+    };
+  }
+
+  Future<void> _reconnectRelay() async {
+    final pairing = _pairing;
+    if (pairing?.relayRoom == null) return;
+    for (var i = 0; i < 5; i++) {
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!mounted || !_viaRelay) return;
+      try {
+        final session = await RelaySession.connect(
+          room: pairing!.relayRoom!,
+          key: pairing.relayKey!,
+          role: 'phone',
+        );
+        _setupPhoneRelay(session);
+        _relay = session;
+        if (mounted) {
+          setState(() => _online = session.peerOnline);
+          _snack('异地连接已恢复');
+          await _refresh();
+        }
+        return;
+      } catch (_) {}
+    }
+  }
+
   void _disconnect() {
     _pollTimer?.cancel();
+    _relay?.close();
+    _relay = null;
+    _viaRelay = false;
     setState(() {
       _pairing = null;
       _messages = [];
@@ -801,8 +969,15 @@ class _PhonePageState extends State<PhonePage> {
     final client = _client;
     if (client == null) return;
     try {
-      final messages = await client.fetchMessages();
-      final files = await client.fetchFiles();
+      final List<ChatMessage> messages;
+      final List<RemoteFile> files;
+      if (_viaRelay && _relay != null) {
+        messages = await _relay!.requestMessages();
+        files = await _relay!.requestFiles();
+      } else {
+        messages = await client.fetchMessages();
+        files = await client.fetchFiles();
+      }
       if (mounted) {
         final wasOffline = !_online;
         setState(() {
@@ -840,6 +1015,12 @@ class _PhonePageState extends State<PhonePage> {
   Future<PhoneClient> _ensureConnected() async {
     final client = _client;
     if (client == null) throw Exception('还没连接电脑');
+    if (_viaRelay) {
+      if (_relay?.peerOnline == true) return client;
+      await _reconnectRelay();
+      if (_relay?.peerOnline == true) return client;
+      throw Exception('电脑不在线：请确认电脑端软件已开启服务');
+    }
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         await client.ping();
@@ -888,7 +1069,21 @@ class _PhonePageState extends State<PhonePage> {
     if (text.isEmpty || _client == null) return;
     try {
       final client = await _ensureConnected();
-      await client.sendMessage(text);
+      if (_viaRelay && _relay != null) {
+        await _relay!.sendText(text);
+        if (mounted) {
+          setState(() => _messages = [
+                ..._messages,
+                ChatMessage(
+                  from: 'phone',
+                  text: text,
+                  timeMs: DateTime.now().millisecondsSinceEpoch,
+                ),
+              ]);
+        }
+      } else {
+        await client.sendMessage(text);
+      }
       _messageController.clear();
       await _refresh();
     } catch (e) {
@@ -913,9 +1108,17 @@ class _PhonePageState extends State<PhonePage> {
       _progressLabel = '正在上传 ${file.name}';
     });
     try {
-      await client.upload(file, (p) {
-        if (mounted) setState(() => _progress = p);
-      });
+      if (_viaRelay && _relay != null) {
+        final total = file.lengthSync() ?? await file.length() ?? 0;
+        await _relay!.sendFileStream(
+            file.name, file.readAsByteStream(), total, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      } else {
+        await client.upload(file, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      }
       _snack('上传完成：${file.name}');
     } catch (e) {
       _snack('上传失败：$e');
@@ -943,14 +1146,21 @@ class _PhonePageState extends State<PhonePage> {
           _progress = 0;
           _progressLabel = '正在上传照片 ${done + 1}/${photos.length}：${photo.name}';
         });
-        await client.uploadStream(
-          photo.name,
-          photo.openRead(),
-          total,
-          (p) {
+        if (_viaRelay && _relay != null) {
+          await _relay!.sendFileStream(photo.name, photo.openRead(), total,
+              (p) {
             if (mounted) setState(() => _progress = p);
-          },
-        );
+          });
+        } else {
+          await client.uploadStream(
+            photo.name,
+            photo.openRead(),
+            total,
+            (p) {
+              if (mounted) setState(() => _progress = p);
+            },
+          );
+        }
         done++;
       }
       _snack('照片上传完成，共 $done 张（在电脑 received 文件夹）');
@@ -990,9 +1200,16 @@ class _PhonePageState extends State<PhonePage> {
     });
     try {
       final liveClient = await _ensureConnected();
-      final path = await liveClient.download(file, widget.backend, (p) {
-        if (mounted) setState(() => _progress = p);
-      }, dirPath: _saveDir);
+      final String path;
+      if (_viaRelay && _relay != null) {
+        path = await _relay!.downloadFile(file, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      } else {
+        path = await liveClient.download(file, widget.backend, (p) {
+          if (mounted) setState(() => _progress = p);
+        }, dirPath: _saveDir);
+      }
       _snack('下载完成，保存在 $path');
     } catch (e) {
       _snack('下载失败：$e');
@@ -1037,7 +1254,7 @@ class _PhonePageState extends State<PhonePage> {
             Icon(_online ? Icons.link : Icons.link_off,
                 color: _online ? Colors.green : Colors.red),
             const SizedBox(width: 8),
-            Expanded(child: Text('已连接电脑 $_computerName（${_pairing!.host}:${_pairing!.port}）')),
+            Expanded(child: Text(_viaRelay ? '已连接电脑（异地）' : '已连接电脑 $_computerName（${_pairing!.host}:${_pairing!.port}）')),
             TextButton(onPressed: _disconnect, child: const Text('断开')),
           ],
         ),

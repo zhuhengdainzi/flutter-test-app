@@ -308,4 +308,6 @@ class TransferBackend {
     response.write(jsonEncode(data));
     await response.close();
   }
+
+  Stream<List<int>> readFileStream(String path) => File(path).openRead();
 }
