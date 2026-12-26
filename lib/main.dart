@@ -842,6 +842,7 @@ class _PhonePageState extends State<PhonePage> {
   bool _viaRelay = false;
   List<Map<String, dynamic>> _devices = [];
   bool _showPanel = false;
+  bool _inChat = false;
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -1030,6 +1031,7 @@ class _PhonePageState extends State<PhonePage> {
       setState(() {
         _pairing = pairing;
         _computerName = name ?? '电脑';
+        _inChat = true;
       });
       _startPolling();
       await _refresh();
@@ -1531,7 +1533,7 @@ class _PhonePageState extends State<PhonePage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_pairing == null) return _buildConnect(context);
+    if (_pairing == null || !_inChat) return _buildConnect(context);
     return Column(
       children: [
         Container(
@@ -1539,6 +1541,11 @@ class _PhonePageState extends State<PhonePage> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios, size: 20),
+                tooltip: '返回电脑列表',
+                onPressed: () => setState(() => _inChat = false),
+              ),
               Icon(_online ? Icons.link : Icons.link_off,
                   color: _online ? Colors.green : Colors.red, size: 20),
               const SizedBox(width: 8),
@@ -1735,7 +1742,7 @@ class _PhonePageState extends State<PhonePage> {
         ),
         if (_devices.isNotEmpty) ...[
           const SizedBox(height: 16),
-          const Text('我的电脑（点一下连接，任何地方都行）',
+          const Text('我的电脑（点一台进入聊天窗口）',
               style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           for (final d in _devices)
@@ -1746,13 +1753,27 @@ class _PhonePageState extends State<PhonePage> {
                   child: Icon(Icons.computer, color: Colors.white),
                 ),
                 title: Text(d['name'] as String),
-                subtitle: const Text('点击连接'),
+                subtitle: Text(_pairing != null &&
+                        d['name'] == _computerName &&
+                        _online
+                    ? '在线，点击进入聊天'
+                    : '点击连接（电脑开着软件即可）'),
                 trailing: IconButton(
                   icon: const Icon(Icons.edit),
                   tooltip: '重命名',
                   onPressed: () => _renameDevice(d),
                 ),
-                onTap: _busy ? null : () => _connect(_pairingOf(d)),
+                onTap: _busy
+                    ? null
+                    : () {
+                        if (_pairing != null &&
+                            d['name'] == _computerName &&
+                            _online) {
+                          setState(() => _inChat = true);
+                        } else {
+                          _connect(_pairingOf(d));
+                        }
+                      },
               ),
             ),
         ],
