@@ -30,21 +30,14 @@ void showTopTip(BuildContext context, String msg) {
   _topTipEntry?.remove();
   final overlay = Overlay.of(context);
   _topTipEntry = OverlayEntry(
-    builder: (_) => Positioned(
-      top: MediaQuery.of(context).padding.top + 12,
-      left: 16,
-      right: 16,
+    builder: (_) => Center(
       child: Material(
         color: Colors.transparent,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.black87,
-            borderRadius: BorderRadius.circular(12),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Text(msg,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 15)),
+              style: const TextStyle(color: Colors.grey, fontSize: 16)),
         ),
       ),
     ),
@@ -829,7 +822,12 @@ class _PhonePageState extends State<PhonePage> {
   List<ChatMessage> _messages = [];
   List<ChatMessage> _localBubbles = [];
   List<ChatMessage> get _allMessages {
-    final merged = [..._messages, ..._localBubbles]
+    final locals = _localBubbles.where((l) => !_messages.any((m) =>
+        m.from == 'phone' &&
+        m.kind == l.kind &&
+        (m.fileName ?? m.text) == (l.fileName ?? l.text) &&
+        (m.timeMs - l.timeMs).abs() < 120000));
+    final merged = [..._messages, ...locals]
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     return merged;
   }
@@ -1101,6 +1099,30 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  Future<void> _deleteDevice(Map<String, dynamic> device) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除电脑「${device['name']}」？'),
+        content: const Text('删除后需要重新扫码配对才能再连接。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    if (_pairing != null && device['name'] == _computerName) _disconnect();
+    setState(() => _devices.remove(device));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('devices', jsonEncode(_devices));
+    _snack('已删除该电脑');
+  }
+
   void _disconnect() {
     _pollTimer?.cancel();
     _relay?.close();
@@ -1108,6 +1130,7 @@ class _PhonePageState extends State<PhonePage> {
     _viaRelay = false;
     setState(() {
       _pairing = null;
+      _inChat = false;
       _messages = [];
       _files = [];
     });
@@ -1758,10 +1781,13 @@ class _PhonePageState extends State<PhonePage> {
                         _online
                     ? '在线，点击进入聊天'
                     : '点击连接（电脑开着软件即可）'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.edit),
-                  tooltip: '重命名',
-                  onPressed: () => _renameDevice(d),
+                trailing: PopupMenuButton<String>(
+                  onSelected: (v) =>
+                      v == 'rename' ? _renameDevice(d) : _deleteDevice(d),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'rename', child: Text('重命名')),
+                    PopupMenuItem(value: 'delete', child: Text('删除这台电脑')),
+                  ],
                 ),
                 onTap: _busy
                     ? null
