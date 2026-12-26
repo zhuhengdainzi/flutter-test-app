@@ -33,10 +33,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" test-app-unsigned.ipa \
+          mv test-app-unsigned.ipa "文件互传-iPhone-v1.2.0-build${{ github.run_number }}.ipa"
+          gh release create "build-${{ github.run_number }}" "文件互传-iPhone-v1.2.0-build${{ github.run_number }}.ipa" \
             --title "测试程序 build ${{ github.run_number }}" \
             --notes "未签名 IPA，需用 SideStore/AltStore 以自己的 Apple ID 签名后侧载安装。" \
-            || gh release upload "build-${{ github.run_number }}" test-app-unsigned.ipa --clobber
+            || gh release upload "build-${{ github.run_number }}" "文件互传-iPhone-v1.2.0-build${{ github.run_number }}.ipa" --clobber
   android:
     runs-on: ubuntu-latest
     steps:
@@ -60,11 +61,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp build/app/outputs/flutter-apk/app-release.apk test-app.apk
-          gh release create "build-${{ github.run_number }}" test-app.apk \
+          cp build/app/outputs/flutter-apk/app-release.apk "文件互传-Android-v1.2.0-build${{ github.run_number }}.apk"
+          gh release create "build-${{ github.run_number }}" "文件互传-Android-v1.2.0-build${{ github.run_number }}.apk" \
             --title "测试程序 build ${{ github.run_number }}" \
             --notes "Android APK + iOS 未签名 IPA" \
-            || gh release upload "build-${{ github.run_number }}" test-app.apk --clobber
+            || gh release upload "build-${{ github.run_number }}" "文件互传-Android-v1.2.0-build${{ github.run_number }}.apk" --clobber
   web:
     runs-on: ubuntu-latest
     environment:
@@ -100,7 +101,9 @@ jobs:
         run: flutter build windows --release --build-number=${{ github.run_number }}
       - name: Package Windows app (zip)
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath file-transfer-windows.zip
+        run: |
+          Rename-Item -Path build/windows/x64/runner/Release/flutter_demo.exe -NewName 文件互传.exe
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "文件互传-Windows-v1.2.0-build${{ github.run_number }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-app
@@ -110,7 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          gh release create "build-${{ github.run_number }}" file-transfer-windows.zip \
+          gh release create "build-${{ github.run_number }}" "文件互传-Windows-v1.2.0-build${{ github.run_number }}.zip" \
             --title "文件互传 build ${{ github.run_number }}" \
             --notes "Windows 电脑端 + Android APK + iOS 未签名 IPA" \
-            || gh release upload "build-${{ github.run_number }}" file-transfer-windows.zip --clobber
+            || gh release upload "build-${{ github.run_number }}" "文件互传-Windows-v1.2.0-build${{ github.run_number }}.zip" --clobber
