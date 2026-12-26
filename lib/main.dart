@@ -621,7 +621,7 @@ class _ComputerPageState extends State<ComputerPage> {
         const Divider(height: 32),
         const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        _MessageList(messages: widget.backend.serverMessages),
+        _MessageList(messages: widget.backend.serverMessages, selfFrom: 'computer'),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -1171,6 +1171,40 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  Future<void> _takePhoto() async {
+    if (_client == null) return;
+    final photo = await ImagePicker().pickImage(source: ImageSource.camera);
+    if (photo == null) return;
+    final PhoneClient client;
+    try {
+      client = await _ensureConnected();
+    } catch (e) {
+      _snack('$e');
+      return;
+    }
+    setState(() {
+      _progress = 0;
+      _progressLabel = '正在发送照片 ${photo.name}';
+    });
+    try {
+      final total = await photo.length();
+      if (_viaRelay && _relay != null) {
+        await _relay!.sendFileStream(photo.name, photo.openRead(), total, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      } else {
+        await client.uploadStream(photo.name, photo.openRead(), total, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      }
+      _snack('照片已发送到电脑');
+    } catch (e) {
+      _snack('照片发送失败：$e');
+    } finally {
+      if (mounted) setState(() => _progress = null);
+    }
+  }
+
   Future<void> _chooseSaveDir() async {
     // ignore: deprecated_member_use
     final dir = await FilePicker.getDirectoryPath(
@@ -1328,7 +1362,7 @@ class _PhonePageState extends State<PhonePage> {
         const Divider(height: 32),
         const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
-        _MessageList(messages: _messages),
+        _MessageList(messages: _messages, selfFrom: 'phone'),
         const SizedBox(height: 8),
         Row(
           children: [
@@ -1347,7 +1381,41 @@ class _PhonePageState extends State<PhonePage> {
             FilledButton(onPressed: _sendMessage, child: const Text('发送')),
           ],
         ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _toolButton(Icons.photo_camera, '拍照', _takePhoto),
+            _toolButton(Icons.photo_library, '相册', _uploadPhotos),
+            _toolButton(Icons.folder_open, '文件', _upload),
+          ],
+        ),
       ],
+    );
+  }
+
+  Widget _toolButton(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: _progress == null ? onTap : null,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.blueGrey.shade100),
+              ),
+              child: Icon(icon, size: 26, color: const Color(0xFF2563EB)),
+            ),
+            const SizedBox(height: 4),
+            Text(label, style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1356,7 +1424,7 @@ class _PhonePageState extends State<PhonePage> {
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
-          '先在电脑上打开「文件互传」→ 电脑模式 → 开启服务，\n然后用手机扫码配对（手机和电脑需同一 WiFi）。',
+          '先在电脑上打开「文件互传」→ 电脑模式 → 开启服务，\n然后用手机扫码配对。同一 WiFi 直连，不在同一 WiFi 自动异地连接。',
         ),
         const SizedBox(height: 16),
         if (_canScan)
@@ -1458,57 +1526,91 @@ class _ScanPageState extends State<ScanPage> {
 }
 
 class _MessageList extends StatelessWidget {
-  const _MessageList({required this.messages});
+  const _MessageList({required this.messages, required this.selfFrom});
 
   final List<ChatMessage> messages;
+
+  /// 自己是哪一方：'phone' 或 'computer'，自己的消息靠右（微信式）。
+  final String selfFrom;
 
   @override
   Widget build(BuildContext context) {
     if (messages.isEmpty) {
-      return const Text('暂无消息。');
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Center(child: Text('暂无消息，发一条试试')),
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final m in messages)
-          Align(
-            alignment:
-                m.from == 'phone' ? Alignment.centerLeft : Alignment.centerRight,
-            child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 3),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: m.from == 'phone'
-                    ? Theme.of(context).colorScheme.surfaceContainerHighest
-                    : Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 6, offset: const Offset(0, 2))],
-              ),
-              child: GestureDetector(
-                onTap: () async {
-                  await Clipboard.setData(ClipboardData(text: m.text));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制')),
-                    );
-                  }
-                },
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${m.from == 'phone' ? '手机' : '电脑'} ${formatTime(m.timeMs)} · 点一下复制',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 2),
-                    SelectableText(m.text),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        for (final m in messages) _bubble(context, m),
       ],
+    );
+  }
+
+  Widget _bubble(BuildContext context, ChatMessage m) {
+    final mine = m.from == selfFrom;
+    final avatar = CircleAvatar(
+      radius: 18,
+      backgroundColor: mine ? const Color(0xFF2563EB) : Colors.blueGrey.shade300,
+      child: Icon(
+        m.from == 'phone' ? Icons.phone_iphone : Icons.computer,
+        size: 18,
+        color: Colors.white,
+      ),
+    );
+    final bubble = Flexible(
+      child: GestureDetector(
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: m.text));
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('已复制')),
+            );
+          }
+        },
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          constraints: const BoxConstraints(maxWidth: 520),
+          decoration: BoxDecoration(
+            color: mine ? const Color(0xFF95EC69) : Colors.white,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(mine ? 12 : 2),
+              topRight: Radius.circular(mine ? 2 : 12),
+              bottomLeft: const Radius.circular(12),
+              bottomRight: const Radius.circular(12),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 4,
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectableText(m.text,
+                  style: const TextStyle(fontSize: 16, height: 1.35)),
+              const SizedBox(height: 2),
+              Text(formatTime(m.timeMs),
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Row(
+      mainAxisAlignment:
+          mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: mine
+          ? [bubble, const SizedBox(width: 8), avatar]
+          : [avatar, const SizedBox(width: 8), bubble],
     );
   }
 }
