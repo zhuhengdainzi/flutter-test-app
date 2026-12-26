@@ -19,7 +19,7 @@ jobs:
         run: flutter create --platforms=android,ios --project-name flutter_demo --org cn.hengnuoan .
       - run: flutter pub get
       - name: Build unsigned iOS app
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --release --no-codesign --build-number=${{ github.run_number }}
       - name: Package IPA (unsigned, for sideloading)
         run: |
           mkdir -p Payload
@@ -51,7 +51,7 @@ jobs:
       - name: Regenerate binary assets (icons, gradle wrapper) not stored in git
         run: flutter create --platforms=android,ios --project-name flutter_demo --org cn.hengnuoan .
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --build-number=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -97,7 +97,7 @@ jobs:
         run: flutter create --platforms=windows --project-name flutter_demo --org cn.hengnuoan .
       - run: flutter pub get
       - name: Build Windows app
-        run: flutter build windows --release
+        run: flutter build windows --release --build-number=${{ github.run_number }}
       - name: Package Windows app (zip)
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath file-transfer-windows.zip
