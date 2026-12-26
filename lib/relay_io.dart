@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'models.dart';
 
-const String kRelayHost = 'relay.hengnuoan.cn';
+const String kRelayHost = 'file-transfer-relay.zhuhengdianzi.workers.dev';
 
 /// 异地中转会话：电脑与手机都通过 WebSocket 连到中转服务，
 /// 消息与文件分片实时转发。同一 WiFi 仍优先局域网直连。

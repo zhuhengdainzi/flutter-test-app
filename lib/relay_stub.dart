@@ -1,6 +1,6 @@
 import 'models.dart';
 
-const String kRelayHost = 'relay.hengnuoan.cn';
+const String kRelayHost = 'file-transfer-relay.zhuhengdianzi.workers.dev';
 
 /// Web 端占位：异地中转请用手机/电脑 App。
 class RelaySession {
