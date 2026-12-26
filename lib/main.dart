@@ -9,8 +9,10 @@ import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'backend_stub.dart' if (dart.library.io) 'backend_io.dart';
 import 'models.dart';
@@ -57,6 +59,87 @@ class _HomePageState extends State<HomePage> {
       final saved = prefs.getInt('mode');
       if (saved != null && mounted) setState(() => _mode = saved);
     });
+    // 启动时静默检查更新，有新版才弹窗。
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) _checkUpdate(silent: true);
+    });
+  }
+
+  Future<void> _checkUpdate({bool silent = false}) async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final currentBuild = int.tryParse(info.buildNumber) ?? 0;
+      final resp = await http
+          .get(Uri.parse(
+              'https://api.github.com/repos/zhuhengdainzi/flutter-test-app/releases/latest'))
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) throw Exception('检查失败 ${resp.statusCode}');
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
+      final tag = json['tag_name'] as String? ?? '';
+      final latestBuild =
+          int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      final assets = [
+        for (final a in (json['assets'] as List? ?? []))
+          a as Map<String, dynamic>,
+      ];
+      String? assetUrl(String suffix) {
+        for (final a in assets) {
+          final name = a['name'] as String? ?? '';
+          if (name.endsWith(suffix)) {
+            return a['browser_download_url'] as String?;
+          }
+        }
+        return null;
+      }
+
+      final url = switch (defaultTargetPlatform) {
+        TargetPlatform.android => assetUrl('.apk'),
+        TargetPlatform.iOS => assetUrl('.ipa'),
+        TargetPlatform.windows => assetUrl('.zip'),
+        _ => json['html_url'] as String?,
+      };
+      if (!mounted) return;
+      if (latestBuild <= currentBuild) {
+        if (!silent) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content:
+                    Text('已是最新版（${info.version}+$currentBuild）')),
+          );
+        }
+        return;
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('发现新版本'),
+          content: Text(
+              '当前版本 ${info.version}+$currentBuild\n最新版本 build-$latestBuild\n\n'
+              '${defaultTargetPlatform == TargetPlatform.iOS ? '苹果版下载后需用电脑签名安装（SideStore）。' : '点下载后安装新版即可，数据不会丢。'}'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('以后再说')),
+            FilledButton(
+              onPressed: url == null
+                  ? null
+                  : () async {
+                      Navigator.of(ctx).pop();
+                      await launchUrl(Uri.parse(url),
+                          mode: LaunchMode.externalApplication);
+                    },
+              child: const Text('下载更新'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('检查更新失败：$e')),
+        );
+      }
+    }
   }
 
   void _setMode(int mode) {
@@ -70,6 +153,13 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(
         title: const Text('文件互传'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.system_update),
+            tooltip: '检查更新',
+            onPressed: () => _checkUpdate(),
+          ),
+        ],
       ),
       body: Column(
         children: [

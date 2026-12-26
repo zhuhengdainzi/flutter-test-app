@@ -17,6 +17,8 @@ void main() {
     await tester.tap(find.text('手机模式'));
     await tester.pump();
     expect(find.text('连接电脑'), findsOneWidget);
+    // 推进启动时静默检查更新的定时器，避免测试结束时有挂起 Timer。
+    await tester.pump(const Duration(seconds: 3));
   });
 
   test('配对二维码内容可往返解析', () {
