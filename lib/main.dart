@@ -21,6 +21,41 @@ import 'models.dart';
 
 const int kServerPort = 8765;
 
+
+OverlayEntry? _topTipEntry;
+Timer? _topTipTimer;
+
+void showTopTip(BuildContext context, String msg) {
+  _topTipTimer?.cancel();
+  _topTipEntry?.remove();
+  final overlay = Overlay.of(context);
+  _topTipEntry = OverlayEntry(
+    builder: (_) => Positioned(
+      top: MediaQuery.of(context).padding.top + 12,
+      left: 16,
+      right: 16,
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.black87,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(msg,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 15)),
+        ),
+      ),
+    ),
+  );
+  overlay.insert(_topTipEntry!);
+  _topTipTimer = Timer(const Duration(seconds: 3), () {
+    _topTipEntry?.remove();
+    _topTipEntry = null;
+  });
+}
+
 void main() {
   runApp(const FileTransferApp());
 }
@@ -330,6 +365,7 @@ class _ComputerPageState extends State<ComputerPage> {
       };
       session.onIncomingFile = (name, data, size) async {
         final path = await widget.backend.saveToReceived(name, data);
+        widget.backend.addFileMessage('phone', name, size, path);
         await _refreshLocal();
         if (mounted) _snack('收到文件（异地）：$name');
         return path;
@@ -438,9 +474,7 @@ class _ComputerPageState extends State<ComputerPage> {
   }
 
   void _snack(String msg) {
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    }
+    if (mounted) showTopTip(context, msg);
   }
 
   @override
@@ -459,190 +493,212 @@ class _ComputerPageState extends State<ComputerPage> {
     final ip = (_selectedIp != null && _ips.contains(_selectedIp))
         ? _selectedIp
         : (_ips.isEmpty ? null : _ips.first);
-    return ListView(
-      padding: const EdgeInsets.all(16),
+    return Column(
       children: [
-        Row(
-          children: [
-            Icon(_running ? Icons.wifi : Icons.wifi_off,
-                color: _running ? Colors.green : Colors.grey),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _running
-                    ? '服务已开启：$ip:$kServerPort，配对码 $_token'
-                    : '服务未开启。开启后手机扫码即可连接（需同一 WiFi）',
+        Container(
+          color: const Color(0xFFF7F7F7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                widget.backend.phoneOnline
+                    ? Icons.phone_iphone
+                    : Icons.phone_disabled,
+                color: widget.backend.phoneOnline ? Colors.green : Colors.orange,
               ),
-            ),
-            FilledButton(
-              onPressed: _busy ? null : _toggleServer,
-              child: Text(_running ? '关闭' : '开启服务'),
-            ),
-          ],
-        ),
-        if (_running) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: widget.backend.phoneOnline
-                  ? Colors.green.shade50
-                  : Colors.orange.shade50,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  widget.backend.phoneOnline
-                      ? Icons.phone_iphone
-                      : Icons.phone_disabled,
-                  color: widget.backend.phoneOnline
-                      ? Colors.green
-                      : Colors.orange,
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  !_running
+                      ? '服务未开启'
+                      : widget.backend.phoneOnline
+                          ? '手机在线（${widget.backend.lastPhoneIp}）'
+                          : '等待手机连接… 配对码 $_token',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(width: 8),
-                Text(widget.backend.phoneOnline
-                    ? '手机在线（${widget.backend.lastPhoneIp}）'
-                    : (widget.backend.lastPhoneSeenMs == 0
-                        ? '等待手机扫码连接…'
-                        : '手机已掉线，等待重新连接…')),
-              ],
-            ),
+              ),
+              if (_running && ip != null)
+                IconButton(
+                  icon: const Icon(Icons.qr_code_2),
+                  tooltip: '扫码配对',
+                  onPressed: () => _showQr(ip),
+                ),
+              FilledButton(
+                onPressed: _busy ? null : _toggleServer,
+                child: Text(_running ? '关闭' : '开启服务'),
+              ),
+            ],
           ),
-        ],
-        if (_running) ...[
-          const SizedBox(height: 8),
-          Text(
-            _relay != null
-                ? '异地互传已开启：手机不在同一 WiFi 也能连接'
-                : '异地互传连接中…（同一 WiFi 直连不受影响）',
-            style: TextStyle(
-              color: _relay != null
-                  ? Colors.green.shade700
-                  : Colors.orange.shade800,
-              fontSize: 13,
-            ),
-          ),
-        ],
-        if (_running && ip != null) ...[
-          const SizedBox(height: 16),
-          Center(
-            child: Container(
+        ),
+        Expanded(
+          child: Container(
+            color: const Color(0xFFEDEDED),
+            child: ListView(
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: QrImageView(
-                data: Pairing(host: ip, hosts: _ips.where((a) => a.startsWith('192.168.') || a.startsWith('100.') || a.startsWith('10.')).take(4).toList(), port: kServerPort, token: _token, relayRoom: _relayRoom, relayKey: _relayKey).toQrData(),
-                size: 220,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Center(child: Text('手机打开「文件互传」→ 手机模式 → 扫码配对')),
-          if (_ips.length > 1) ...[
-            const SizedBox(height: 8),
-            const Center(
-                child: Text('二维码已包含全部地址，手机自动选能通的（含 Tailscale 异地地址）')),
-            const SizedBox(height: 4),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
               children: [
-                for (final addr in _ips)
-                  ChoiceChip(
-                    label: Text(addr.startsWith('100.') ? '$addr（Tailscale 异地）' : addr),
-                    selected: addr == ip,
-                    onSelected: (_) => setState(() => _selectedIp = addr),
+                if (!_running)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 60),
+                    child: Center(
+                      child: Text('点右上角「开启服务」，手机扫码就能连',
+                          style: TextStyle(color: Colors.grey)),
+                    ),
                   ),
+                _MessageList(
+                    messages: widget.backend.serverMessages,
+                    selfFrom: 'computer'),
               ],
             ),
-          ],
-          Center(
-            child: TextButton.icon(
-              onPressed: () async {
-                setState(() => _token = _newToken());
-                await widget.backend.stopServer();
-                await _toggleServer();
-              },
-              icon: const Icon(Icons.refresh),
-              label: const Text('刷新配对码（旧码失效）'),
-            ),
           ),
-        ],
-        const Divider(height: 32),
-        Row(
-          children: [
-            const Text('共享给手机的文件', style: TextStyle(fontWeight: FontWeight.bold)),
-            const Spacer(),
-            FilledButton.tonalIcon(
-              onPressed: _pickShared,
-              icon: const Icon(Icons.add),
-              label: const Text('选择文件'),
-            ),
-          ],
         ),
-        if (_shared.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('还没有共享文件。选好后手机端就能看到并下载。'),
-          ),
-        for (final f in _shared)
-          ListTile(
-            leading: const Icon(Icons.insert_drive_file),
-            title: Text(f.name),
-            subtitle: Text(formatBytes(f.size)),
-            trailing: IconButton(
-              icon: const Icon(Icons.close),
-              onPressed: () => setState(() => _shared.remove(f)),
-            ),
-          ),
-        const Divider(height: 32),
-        Row(
-          children: [
-            const Text('收到的文件', style: TextStyle(fontWeight: FontWeight.bold)),
-            const Spacer(),
-            IconButton(icon: const Icon(Icons.refresh), onPressed: _refreshLocal),
-          ],
-        ),
-        if (_receivedDir.isNotEmpty)
-          Text('保存位置：$_receivedDir',
-              style: Theme.of(context).textTheme.bodySmall),
-        if (_received.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('暂无。手机上传的文件会出现在这里。'),
-          ),
-        for (final f in _received)
-          ListTile(
-            leading: const Icon(Icons.download_done),
-            title: Text(f.name),
-            subtitle: Text('${formatBytes(f.size)} · ${formatTime(f.modifiedMs)}'),
-          ),
-        const Divider(height: 32),
-        const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        _MessageList(messages: widget.backend.serverMessages, selfFrom: 'computer'),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _replyController,
-                decoration: const InputDecoration(
-                  hintText: '回复手机…',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onSubmitted: (_) => _sendReply(),
+        Container(
+          color: const Color(0xFFF7F7F7),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.folder_open),
+                    tooltip: '选择要发给手机的文件',
+                    onPressed: _pickShared,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.photo_library_outlined),
+                    tooltip: '共享图片给手机',
+                    onPressed: _pickShared,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.download_done),
+                    tooltip: '收到的文件',
+                    onPressed: _showReceived,
+                  ),
+                  if (_shared.isNotEmpty)
+                    Text('已共享 ${_shared.length} 个文件',
+                        style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                ],
               ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(onPressed: _sendReply, child: const Text('发送')),
-          ],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _replyController,
+                      minLines: 1,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        hintText: '发消息给手机',
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(8)),
+                          borderSide: BorderSide.none,
+                        ),
+                        contentPadding:
+                            EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                      onSubmitted: (_) => _sendReply(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _sendReply,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF07C160),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: const Text('发送'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  void _showQr(String ip) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('手机扫码配对'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QrImageView(
+              data: Pairing(
+                host: ip,
+                hosts: _ips
+                    .where((a) =>
+                        a.startsWith('192.168.') ||
+                        a.startsWith('100.') ||
+                        a.startsWith('10.'))
+                    .take(4)
+                    .toList(),
+                port: kServerPort,
+                token: _token,
+                relayRoom: _relayRoom,
+                relayKey: _relayKey,
+              ).toQrData(),
+              size: 240,
+            ),
+            const SizedBox(height: 8),
+            Text('地址 $ip:$kServerPort · 配对码 $_token'),
+            const Text('异地互传已开启，不在同一 WiFi 也能连',
+                style: TextStyle(color: Colors.grey, fontSize: 12)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              setState(() => _token = _newToken());
+              await widget.backend.stopServer();
+              await _toggleServer();
+            },
+            child: const Text('刷新配对码'),
+          ),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+        ],
+      ),
+    );
+  }
+
+  void _showReceived() {
+    _refreshLocal();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('收到的文件'),
+        content: SizedBox(
+          width: 420,
+          child: _received.isEmpty
+              ? const Text('暂无。手机发来的文件会出现在这里。')
+              : ListView(
+                  shrinkWrap: true,
+                  children: [
+                    if (_receivedDir.isNotEmpty)
+                      Text('保存位置：$_receivedDir',
+                          style: const TextStyle(
+                              color: Colors.grey, fontSize: 12)),
+                    for (final f in _received)
+                      ListTile(
+                        leading: const Icon(Icons.download_done),
+                        title: Text(f.name),
+                        subtitle: Text(
+                            '${formatBytes(f.size)} · ${formatTime(f.modifiedMs)}'),
+                      ),
+                  ],
+                ),
+        ),
+        actions: [
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+        ],
+      ),
     );
   }
 }
@@ -771,6 +827,12 @@ class _PhonePageState extends State<PhonePage> {
   Pairing? _pairing;
   String _computerName = '';
   List<ChatMessage> _messages = [];
+  List<ChatMessage> _localBubbles = [];
+  List<ChatMessage> get _allMessages {
+    final merged = [..._messages, ..._localBubbles]
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    return merged;
+  }
   List<RemoteFile> _files = [];
   Timer? _pollTimer;
   bool _online = true;
@@ -972,6 +1034,7 @@ class _PhonePageState extends State<PhonePage> {
       _startPolling();
       await _refresh();
       await _saveDevice(pairing, name ?? '电脑');
+      await _loadLocalBubbles();
       if (!quiet) _snack('已连接电脑 $name');
     } catch (e) {
       if (!quiet) _snack('连接失败：$e\n请确认电脑已开启服务、手机和电脑同一 WiFi');
@@ -1277,7 +1340,32 @@ class _PhonePageState extends State<PhonePage> {
   }
 
   void _addLocalBubble(ChatMessage m) {
-    if (mounted) setState(() => _messages = [..._messages, m]);
+    if (mounted) setState(() => _localBubbles = [..._localBubbles, m]);
+    _saveLocalBubbles();
+  }
+
+  String get _bubbleKey =>
+      'bubbles_${_pairing?.relayRoom ?? _pairing?.host ?? 'none'}';
+
+  Future<void> _saveLocalBubbles() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        _bubbleKey, jsonEncode([for (final m in _localBubbles) m.toJson()]));
+  }
+
+  Future<void> _loadLocalBubbles() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_bubbleKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      if (mounted) {
+        setState(() => _localBubbles = [
+              for (final e in list)
+                ChatMessage.fromJson(e as Map<String, dynamic>)
+            ]);
+      }
+    } catch (_) {}
   }
 
   Future<void> _takePhoto() async {
@@ -1438,9 +1526,7 @@ class _PhonePageState extends State<PhonePage> {
   }
 
   void _snack(String msg) {
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-    }
+    if (mounted) showTopTip(context, msg);
   }
 
   @override
@@ -1494,7 +1580,7 @@ class _PhonePageState extends State<PhonePage> {
             child: ListView(
               padding: const EdgeInsets.all(12),
               children: [
-                _MessageList(messages: _messages, selfFrom: 'phone'),
+                _MessageList(messages: _allMessages, selfFrom: 'phone'),
                 if (_files.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   const Center(

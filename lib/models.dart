@@ -25,12 +25,24 @@ class ChatMessage {
   final Uint8List? imageBytes;
   final String? localPath;
 
-  Map<String, Object?> toJson() => {'from': from, 'text': text, 'time': timeMs};
+  Map<String, Object?> toJson() => {
+        'from': from,
+        'text': text,
+        'time': timeMs,
+        'kind': kind,
+        'fileName': fileName,
+        'fileSize': fileSize,
+        'localPath': localPath,
+      };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
         from: json['from'] as String? ?? 'phone',
         text: json['text'] as String? ?? '',
         timeMs: (json['time'] as num?)?.toInt() ?? 0,
+        kind: json['kind'] as String? ?? 'text',
+        fileName: json['fileName'] as String?,
+        fileSize: (json['fileSize'] as num?)?.toInt(),
+        localPath: json['localPath'] as String?,
       );
 }
 
@@ -144,4 +156,16 @@ String formatTime(int ms) {
   final t = DateTime.fromMillisecondsSinceEpoch(ms);
   String two(int n) => n.toString().padLeft(2, '0');
   return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
+
+String kindForFileName(String name) {
+  final lower = name.toLowerCase();
+  if (RegExp(r'\.(jpg|jpeg|png|gif|webp|heic|bmp)$').hasMatch(lower)) {
+    return 'image';
+  }
+  if (RegExp(r'\.(mp4|mov|m4v|avi|mkv|webm)$').hasMatch(lower)) {
+    return 'video';
+  }
+  return 'file';
 }

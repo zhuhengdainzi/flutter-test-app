@@ -121,6 +121,19 @@ class TransferBackend {
     _onChanged();
   }
 
+  void addFileMessage(String from, String name, int size, String path) {
+    _messages.add(ChatMessage(
+      from: from,
+      text: name,
+      timeMs: DateTime.now().millisecondsSinceEpoch,
+      kind: kindForFileName(name),
+      fileName: name,
+      fileSize: size,
+      localPath: path,
+    ));
+    _onChanged();
+  }
+
   void addServerMessage(String text) {
     // 防重复：2 秒内相同内容只记一次
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -295,7 +308,7 @@ class TransferBackend {
     } finally {
       await sink.close();
     }
-    _onChanged();
+    addFileMessage('phone', file.uri.pathSegments.last, size, file.path);
     await _json(request.response, HttpStatus.ok, {
       'ok': true,
       'name': file.uri.pathSegments.last,

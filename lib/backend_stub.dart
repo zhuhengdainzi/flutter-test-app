@@ -24,6 +24,7 @@ class TransferBackend {
   Future<void> stopServer() async {}
 
   void addServerMessage(String text) {}
+  void addFileMessage(String from, String name, int size, String path) {}
   void addPhoneMessage(String text) {}
 
   Future<String> receivedDirPath() async => '';
