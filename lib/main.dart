@@ -13,6 +13,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
 
 import 'backend_stub.dart' if (dart.library.io) 'backend_io.dart';
 import 'relay_stub.dart' if (dart.library.io) 'relay_io.dart';
@@ -778,6 +779,7 @@ class _PhonePageState extends State<PhonePage> {
   RelaySession? _relay;
   bool _viaRelay = false;
   List<Map<String, dynamic>> _devices = [];
+  bool _showPanel = false;
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -1321,6 +1323,73 @@ class _PhonePageState extends State<PhonePage> {
     }
   }
 
+  Future<void> _sendVideo() async {
+    if (_client == null) return;
+    final video = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (video == null) return;
+    await _sendPickedFile(video.name, video.openRead(), await video.length(),
+        kind: 'video', localPath: video.path);
+  }
+
+  Future<void> _sendMusic() async {
+    if (_client == null) return;
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['mp3', 'm4a', 'wav', 'flac', 'aac', 'ogg'],
+    );
+    if (files.isEmpty) return;
+    final f = files.first;
+    await _sendPickedFile(
+        f.name, f.readAsByteStream(), f.lengthSync() ?? await f.length() ?? 0,
+        kind: 'file');
+  }
+
+  Future<void> _sendPickedFile(
+    String name,
+    Stream<List<int>> stream,
+    int total, {
+    required String kind,
+    String? localPath,
+  }) async {
+    final PhoneClient client;
+    try {
+      client = await _ensureConnected();
+    } catch (e) {
+      _snack('$e');
+      return;
+    }
+    setState(() {
+      _progress = 0;
+      _progressLabel = '正在发送 $name';
+      _showPanel = false;
+    });
+    try {
+      if (_viaRelay && _relay != null) {
+        await _relay!.sendFileStream(name, stream, total, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      } else {
+        await client.uploadStream(name, stream, total, (p) {
+          if (mounted) setState(() => _progress = p);
+        });
+      }
+      _addLocalBubble(ChatMessage(
+        from: 'phone',
+        text: name,
+        timeMs: DateTime.now().millisecondsSinceEpoch,
+        kind: kind,
+        fileName: name,
+        fileSize: total,
+        localPath: localPath,
+      ));
+      _snack('发送完成：$name');
+    } catch (e) {
+      _snack('发送失败：$e');
+    } finally {
+      if (mounted) setState(() => _progress = null);
+    }
+  }
+
   Future<void> _chooseSaveDir() async {
     // ignore: deprecated_member_use
     final dir = await FilePicker.getDirectoryPath(
@@ -1377,160 +1446,196 @@ class _PhonePageState extends State<PhonePage> {
   @override
   Widget build(BuildContext context) {
     if (_pairing == null) return _buildConnect(context);
-    return ListView(
-      padding: const EdgeInsets.all(16),
+    return Column(
       children: [
-        if (!_online) ...[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: Colors.red.shade50,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.link_off, color: Colors.red),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text('已掉线：连不上电脑，正在自动重连…\n请确认电脑服务开着、同一 WiFi、VPN 已关'),
+        Container(
+          color: const Color(0xFFF7F7F7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(_online ? Icons.link : Icons.link_off,
+                  color: _online ? Colors.green : Colors.red, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _online
+                      ? (_viaRelay
+                          ? '已连接电脑（异地）'
+                          : '已连接电脑 $_computerName')
+                      : '已掉线，正在自动重连…',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
+              ),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.folder_open),
+                tooltip: '下载保存位置',
+                onSelected: (v) =>
+                    v == 'choose' ? _chooseSaveDir() : _resetSaveDir(),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'choose', child: Text('选择保存文件夹')),
+                  PopupMenuItem(value: 'reset', child: Text('恢复默认位置')),
+                ],
+              ),
+              TextButton(onPressed: _disconnect, child: const Text('断开')),
+            ],
+          ),
+        ),
+        if (_progress != null) ...[
+          LinearProgressIndicator(value: _progress, minHeight: 3),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Text(_progressLabel,
+                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          ),
+        ],
+        Expanded(
+          child: Container(
+            color: const Color(0xFFEDEDED),
+            child: ListView(
+              padding: const EdgeInsets.all(12),
+              children: [
+                _MessageList(messages: _messages, selfFrom: 'phone'),
+                if (_files.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Center(
+                    child: Text('电脑共享的文件，点下载',
+                        style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final f in _files)
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.insert_drive_file,
+                            color: Color(0xFF2563EB)),
+                        title: Text(f.name),
+                        subtitle: Text(formatBytes(f.size)),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.download),
+                          onPressed:
+                              _progress == null ? () => _download(f) : null,
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
-          const SizedBox(height: 12),
-        ],
-        Row(
-          children: [
-            Icon(_online ? Icons.link : Icons.link_off,
-                color: _online ? Colors.green : Colors.red),
-            const SizedBox(width: 8),
-            Expanded(child: Text(_viaRelay ? '已连接电脑（异地）' : '已连接电脑 $_computerName（${_pairing!.host}:${_pairing!.port}）')),
-            TextButton(onPressed: _disconnect, child: const Text('断开')),
-          ],
         ),
-        if (_progress != null) ...[
-          const SizedBox(height: 12),
-          Text(_progressLabel),
-          const SizedBox(height: 4),
-          LinearProgressIndicator(value: _progress),
-        ],
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _progress == null ? _upload : null,
-                icon: const Icon(Icons.upload_file),
-                label: const Text('发文件到电脑'),
+        Container(
+          color: const Color(0xFFF7F7F7),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.mic_none, size: 28),
+                onPressed: () => _snack('语音功能开发中'),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _progress == null ? _uploadPhotos : null,
-                icon: const Icon(Icons.photo_library),
-                label: const Text('发照片到电脑'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            const Icon(Icons.folder_open),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _saveDir == null
-                    ? '下载保存位置：App 默认文件夹（received）'
-                    : '下载保存位置：$_saveDir',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            TextButton(onPressed: _chooseSaveDir, child: const Text('选择文件夹')),
-            if (_saveDir != null)
-              TextButton(onPressed: _resetSaveDir, child: const Text('恢复默认')),
-          ],
-        ),
-        const Divider(height: 32),
-        Row(
-          children: [
-            const Text('电脑共享的文件', style: TextStyle(fontWeight: FontWeight.bold)),
-            const Spacer(),
-            IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refresh(manual: true)),
-          ],
-        ),
-        if (_files.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('暂无。在电脑端「选择文件」共享后，这里会出现。'),
-          ),
-        for (final f in _files)
-          ListTile(
-            leading: const Icon(Icons.insert_drive_file),
-            title: Text(f.name),
-            subtitle: Text(formatBytes(f.size)),
-            trailing: IconButton(
-              icon: const Icon(Icons.download),
-              onPressed: _progress == null ? () => _download(f) : null,
-            ),
-          ),
-        const Divider(height: 32),
-        const Text('文字消息', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        _MessageList(messages: _messages, selfFrom: 'phone'),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _messageController,
-                decoration: const InputDecoration(
-                  hintText: '发文字给电脑…',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+              Expanded(
+                child: TextField(
+                  controller: _messageController,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    hintText: '发消息给电脑',
+                    filled: true,
+                    fillColor: Colors.white,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.all(Radius.circular(8)),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  onSubmitted: (_) => _sendMessage(),
+                  onChanged: (_) => setState(() {}),
                 ),
-                onSubmitted: (_) => _sendMessage(),
               ),
+              if (_messageController.text.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: FilledButton(
+                    onPressed: _sendMessage,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF07C160),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
+                    child: const Text('发送'),
+                  ),
+                )
+              else ...[
+                IconButton(
+                  icon: const Icon(Icons.emoji_emotions_outlined, size: 28),
+                  onPressed: () {
+                    _messageController.text += '😀';
+                    setState(() {});
+                  },
+                ),
+                IconButton(
+                  icon: Icon(
+                      _showPanel ? Icons.close : Icons.add_circle_outline,
+                      size: 30),
+                  onPressed: () =>
+                      setState(() => _showPanel = !_showPanel),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (_showPanel)
+          Container(
+            color: const Color(0xFFF7F7F7),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            child: GridView.count(
+              crossAxisCount: 4,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 16,
+              crossAxisSpacing: 16,
+              children: [
+                _panelItem(Icons.photo_library, '照片', _uploadPhotos),
+                _panelItem(Icons.photo_camera, '拍摄', _takePhoto),
+                _panelItem(Icons.videocam, '视频', _sendVideo),
+                _panelItem(Icons.folder_open, '文件', _upload),
+                _panelItem(Icons.music_note, '音乐', _sendMusic),
+                _panelItem(Icons.location_on, '位置',
+                    () => _snack('位置功能开发中')),
+                _panelItem(Icons.star_border, '收藏',
+                    () => _snack('收藏功能开发中')),
+                _panelItem(Icons.person_outline, '名片',
+                    () => _snack('名片功能开发中')),
+              ],
             ),
-            const SizedBox(width: 8),
-            FilledButton(onPressed: _sendMessage, child: const Text('发送')),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            _toolButton(Icons.photo_camera, '拍照', _takePhoto),
-            _toolButton(Icons.photo_library, '相册', _uploadPhotos),
-            _toolButton(Icons.folder_open, '文件', _upload),
-          ],
-        ),
+          ),
       ],
     );
   }
 
-  Widget _toolButton(IconData icon, String label, VoidCallback onTap) {
+  Widget _panelItem(IconData icon, String label, VoidCallback onTap) {
     return InkWell(
-      onTap: _progress == null ? onTap : null,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.blueGrey.shade100),
-              ),
-              child: Icon(icon, size: 26, color: const Color(0xFF2563EB)),
+      onTap: _progress == null
+          ? () {
+              setState(() => _showPanel = false);
+              onTap();
+            }
+          : null,
+      borderRadius: BorderRadius.circular(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
             ),
-            const SizedBox(height: 4),
-            Text(label, style: const TextStyle(fontSize: 12)),
-          ],
-        ),
+            child: Icon(icon, size: 30, color: Colors.black87),
+          ),
+          const SizedBox(height: 6),
+          Text(label, style: const TextStyle(fontSize: 13)),
+        ],
       ),
     );
   }
@@ -1733,7 +1838,29 @@ class _MessageList extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (m.kind == 'image' && m.imageBytes != null)
+              if (m.kind == 'video')
+                GestureDetector(
+                  onTap: m.localPath == null
+                      ? null
+                      : () => showDialog<void>(
+                            context: context,
+                            builder: (ctx) =>
+                                _VideoDialog(path: m.localPath!),
+                          ),
+                  child: Container(
+                    width: 220,
+                    height: 140,
+                    decoration: BoxDecoration(
+                      color: Colors.black87,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Center(
+                      child: Icon(Icons.play_circle_outline,
+                          color: Colors.white, size: 56),
+                    ),
+                  ),
+                )
+              else if (m.kind == 'image' && m.imageBytes != null)
                 GestureDetector(
                   onTap: () => showDialog<void>(
                     context: context,
@@ -1803,6 +1930,60 @@ class _MessageList extends StatelessWidget {
       children: mine
           ? [bubble, const SizedBox(width: 8), avatar]
           : [avatar, const SizedBox(width: 8), bubble],
+    );
+  }
+}
+
+class _VideoDialog extends StatefulWidget {
+  const _VideoDialog({required this.path});
+  final String path;
+  @override
+  State<_VideoDialog> createState() => _VideoDialogState();
+}
+
+class _VideoDialogState extends State<_VideoDialog> {
+  late final VideoPlayerController _controller;
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(Uri.file(widget.path))
+      ..initialize().then((_) {
+        if (mounted) {
+          setState(() => _ready = true);
+          _controller.play();
+        }
+      });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.all(12),
+      backgroundColor: Colors.black,
+      child: _ready
+          ? GestureDetector(
+              onTap: () => setState(() {
+                _controller.value.isPlaying
+                    ? _controller.pause()
+                    : _controller.play();
+              }),
+              child: AspectRatio(
+                aspectRatio: _controller.value.aspectRatio,
+                child: VideoPlayer(_controller),
+              ),
+            )
+          : const SizedBox(
+              height: 200,
+              child: Center(child: CircularProgressIndicator()),
+            ),
     );
   }
 }

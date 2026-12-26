@@ -11,6 +11,7 @@ class ChatMessage {
     this.fileName,
     this.fileSize,
     this.imageBytes,
+    this.localPath,
   });
 
   final String from;
@@ -22,6 +23,7 @@ class ChatMessage {
   final String? fileName;
   final int? fileSize;
   final Uint8List? imageBytes;
+  final String? localPath;
 
   Map<String, Object?> toJson() => {'from': from, 'text': text, 'time': timeMs};
 
