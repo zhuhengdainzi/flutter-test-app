@@ -244,6 +244,7 @@ class _ComputerPageState extends State<ComputerPage> {
   int _shareSeq = 0;
   Timer? _statusTimer;
   bool _wasPhoneOnline = false;
+  int _tick = 0;
 
   static String _newToken() =>
       (100000 + Random.secure().nextInt(900000)).toString();
@@ -256,6 +257,8 @@ class _ComputerPageState extends State<ComputerPage> {
     _refreshLocal();
     _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !_running) return;
+      // 每 10 秒刷新一次本机地址（Tailscale 后打开也能及时出现）
+      if (++_tick % 10 == 0) _refreshLocal();
       final online = widget.backend.phoneOnline;
       if (online != _wasPhoneOnline) {
         _wasPhoneOnline = online;
