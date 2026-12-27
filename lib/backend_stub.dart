@@ -24,7 +24,8 @@ class TransferBackend {
   Future<void> stopServer() async {}
 
   void addServerMessage(String text) {}
-  void addFileMessage(String from, String name, int size, String path) {}
+  void addFileMessage(String from, String name, int size, String path,
+      {String? fileId}) {}
   void addPhoneMessage(String text) {}
 
   Future<String> receivedDirPath() async => '';
@@ -38,4 +39,5 @@ class TransferBackend {
   }
 
   Stream<List<int>> readFileStream(String path) => const Stream.empty();
+  Future<List<int>?> readFileBytes(String path) async => null;
 }

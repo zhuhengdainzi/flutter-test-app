@@ -366,7 +366,10 @@ class _ComputerPageState extends State<ComputerPage> {
       session.sharedFilesProvider =
           () => [for (final f in _shared) f.toJson()];
       session.messagesProvider =
-          () => [for (final m in widget.backend.serverMessages) m.toJson()];
+          () => [
+            for (final m in widget.backend.serverMessages)
+              m.toJson(includeLocalPath: false)
+          ];
       session.onDownloadRequest = (fileId) async {
         for (final f in _shared) {
           if (f.id == fileId) {
@@ -447,12 +450,12 @@ class _ComputerPageState extends State<ComputerPage> {
       final path = f.path;
       if (path == null) continue;
       final size = f.lengthSync() ?? await f.length() ?? 0;
-      _shared.add(SharedEntry(
-        id: 's${_shareSeq++}',
-        name: f.name,
-        size: size,
-        path: path,
-      ));
+      final id = 's${_shareSeq++}';
+      _shared.add(SharedEntry(id: id, name: f.name, size: size, path: path));
+      // 同时在聊天里发一个文件气泡，手机在对话里就能看到、点开下载，
+      // 不用去翻消息最下面的共享列表。
+      widget.backend
+          .addFileMessage('computer', f.name, size, path, fileId: id);
     }
     if (mounted) setState(() {});
   }
@@ -827,7 +830,10 @@ class _PhonePageState extends State<PhonePage> {
         m.kind == l.kind &&
         (m.fileName ?? m.text) == (l.fileName ?? l.text) &&
         (m.timeMs - l.timeMs).abs() < 120000));
-    final merged = [..._messages, ...locals]
+    final server = _messages.where((m) => !locals.any((l) =>
+        l.timeMs == m.timeMs &&
+        (l.fileName ?? l.text) == (m.fileName ?? m.text)));
+    final merged = [...server, ...locals]
       ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
     return merged;
   }
@@ -841,6 +847,7 @@ class _PhonePageState extends State<PhonePage> {
   List<Map<String, dynamic>> _devices = [];
   bool _showPanel = false;
   bool _inChat = false;
+  final Map<int, double> _bubbleProgress = {};
   bool _busy = false;
   double? _progress;
   String _progressLabel = '';
@@ -976,7 +983,18 @@ class _PhonePageState extends State<PhonePage> {
 
   Future<void> _connect(Pairing pairingIn, {bool quiet = false}) async {
     var pairing = pairingIn;
-    setState(() => _busy = true);
+    // 切换电脑：先断开旧连接、清空旧聊天，避免串话
+    _pollTimer?.cancel();
+    _relay?.close();
+    _relay = null;
+    _viaRelay = false;
+    setState(() {
+      _busy = true;
+      _messages = [];
+      _localBubbles = [];
+      _files = [];
+      _bubbleProgress.clear();
+    });
     try {
       // 依次试每个地址（局域网优先，Tailscale 异地兜底）
       Pairing? connected;
@@ -1279,35 +1297,25 @@ class _PhonePageState extends State<PhonePage> {
       return;
     }
     final file = files.first;
-    setState(() {
-      _progress = 0;
-      _progressLabel = '正在上传 ${file.name}';
-    });
     try {
-      if (_viaRelay && _relay != null) {
-        final total = file.lengthSync() ?? await file.length() ?? 0;
-        await _relay!.sendFileStream(
-            file.name, file.readAsByteStream(), total, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      } else {
-        await client.upload(file, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      }
-      _addLocalBubble(ChatMessage(
-        from: 'phone',
-        text: file.name,
-        timeMs: DateTime.now().millisecondsSinceEpoch,
-        kind: 'file',
-        fileName: file.name,
-        fileSize: file.lengthSync() ?? await file.length(),
-      ));
+      final total = file.lengthSync() ?? await file.length() ?? 0;
+      await _sendWithBubble(
+        ChatMessage(
+          from: 'phone',
+          text: file.name,
+          timeMs: DateTime.now().millisecondsSinceEpoch,
+          kind: kindForFileName(file.name),
+          fileName: file.name,
+          fileSize: total,
+        ),
+        (onP) => _viaRelay && _relay != null
+            ? _relay!.sendFileStream(
+                file.name, file.readAsByteStream(), total, onP)
+            : client.upload(file, onP),
+      );
       _snack('上传完成：${file.name}');
     } catch (e) {
       _snack('上传失败：$e');
-    } finally {
-      if (mounted) setState(() => _progress = null);
     }
   }
 
@@ -1326,41 +1334,56 @@ class _PhonePageState extends State<PhonePage> {
     try {
       for (final photo in photos) {
         final total = await photo.length();
-        setState(() {
-          _progress = 0;
-          _progressLabel = '正在上传照片 ${done + 1}/${photos.length}：${photo.name}';
-        });
-        if (_viaRelay && _relay != null) {
-          await _relay!.sendFileStream(photo.name, photo.openRead(), total,
-              (p) {
-            if (mounted) setState(() => _progress = p);
-          });
-        } else {
-          await client.uploadStream(
-            photo.name,
-            photo.openRead(),
-            total,
-            (p) {
-              if (mounted) setState(() => _progress = p);
-            },
-          );
-        }
+        await _sendWithBubble(
+          ChatMessage(
+            from: 'phone',
+            text: photo.name,
+            timeMs: DateTime.now().millisecondsSinceEpoch,
+            kind: 'image',
+            fileName: photo.name,
+            fileSize: total,
+            imageBytes: await photo.readAsBytes(),
+          ),
+          (onP) => _viaRelay && _relay != null
+              ? _relay!.sendFileStream(photo.name, photo.openRead(), total, onP)
+              : client.uploadStream(photo.name, photo.openRead(), total, onP),
+        );
         done++;
-        _addLocalBubble(ChatMessage(
-          from: 'phone',
-          text: photo.name,
-          timeMs: DateTime.now().millisecondsSinceEpoch,
-          kind: 'image',
-          fileName: photo.name,
-          fileSize: total,
-          imageBytes: await photo.readAsBytes(),
-        ));
       }
       _snack('照片上传完成，共 $done 张（在电脑 received 文件夹）');
     } catch (e) {
       _snack('照片上传失败（已传 $done/${photos.length}）：$e');
     } finally {
       if (mounted) setState(() => _progress = null);
+    }
+  }
+
+  Future<void> _sendWithBubble(
+    ChatMessage bubble,
+    Future<void> Function(void Function(double)) send,
+  ) async {
+    _addLocalBubble(bubble);
+    setState(() {
+      _bubbleProgress[bubble.timeMs] = 0;
+      _progress = 0;
+      _progressLabel = '正在发送 ${bubble.fileName ?? bubble.text}';
+    });
+    try {
+      await send((p) {
+        if (mounted) {
+          setState(() {
+            _bubbleProgress[bubble.timeMs] = p;
+            _progress = p;
+          });
+        }
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _bubbleProgress.remove(bubble.timeMs);
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -1404,35 +1427,25 @@ class _PhonePageState extends State<PhonePage> {
       _snack('$e');
       return;
     }
-    setState(() {
-      _progress = 0;
-      _progressLabel = '正在发送照片 ${photo.name}';
-    });
     try {
       final total = await photo.length();
-      if (_viaRelay && _relay != null) {
-        await _relay!.sendFileStream(photo.name, photo.openRead(), total, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      } else {
-        await client.uploadStream(photo.name, photo.openRead(), total, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      }
-      _addLocalBubble(ChatMessage(
-        from: 'phone',
-        text: photo.name,
-        timeMs: DateTime.now().millisecondsSinceEpoch,
-        kind: 'image',
-        fileName: photo.name,
-        fileSize: total,
-        imageBytes: await photo.readAsBytes(),
-      ));
+      await _sendWithBubble(
+        ChatMessage(
+          from: 'phone',
+          text: photo.name,
+          timeMs: DateTime.now().millisecondsSinceEpoch,
+          kind: 'image',
+          fileName: photo.name,
+          fileSize: total,
+          imageBytes: await photo.readAsBytes(),
+        ),
+        (onP) => _viaRelay && _relay != null
+            ? _relay!.sendFileStream(photo.name, photo.openRead(), total, onP)
+            : client.uploadStream(photo.name, photo.openRead(), total, onP),
+      );
       _snack('照片已发送到电脑');
     } catch (e) {
       _snack('照片发送失败：$e');
-    } finally {
-      if (mounted) setState(() => _progress = null);
     }
   }
 
@@ -1471,35 +1484,25 @@ class _PhonePageState extends State<PhonePage> {
       _snack('$e');
       return;
     }
-    setState(() {
-      _progress = 0;
-      _progressLabel = '正在发送 $name';
-      _showPanel = false;
-    });
+    setState(() => _showPanel = false);
     try {
-      if (_viaRelay && _relay != null) {
-        await _relay!.sendFileStream(name, stream, total, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      } else {
-        await client.uploadStream(name, stream, total, (p) {
-          if (mounted) setState(() => _progress = p);
-        });
-      }
-      _addLocalBubble(ChatMessage(
-        from: 'phone',
-        text: name,
-        timeMs: DateTime.now().millisecondsSinceEpoch,
-        kind: kind,
-        fileName: name,
-        fileSize: total,
-        localPath: localPath,
-      ));
+      await _sendWithBubble(
+        ChatMessage(
+          from: 'phone',
+          text: name,
+          timeMs: DateTime.now().millisecondsSinceEpoch,
+          kind: kind,
+          fileName: name,
+          fileSize: total,
+          localPath: localPath,
+        ),
+        (onP) => _viaRelay && _relay != null
+            ? _relay!.sendFileStream(name, stream, total, onP)
+            : client.uploadStream(name, stream, total, onP),
+      );
       _snack('发送完成：$name');
     } catch (e) {
       _snack('发送失败：$e');
-    } finally {
-      if (mounted) setState(() => _progress = null);
     }
   }
 
@@ -1523,11 +1526,23 @@ class _PhonePageState extends State<PhonePage> {
     if (mounted) setState(() => _saveDir = null);
   }
 
-  Future<void> _download(RemoteFile file) async {
+  Future<void> _download(RemoteFile file, {ChatMessage? existing}) async {
     final client = _client;
     if (client == null) return;
+    final bubble = existing ??
+        ChatMessage(
+          from: 'computer',
+          text: file.name,
+          timeMs: DateTime.now().millisecondsSinceEpoch,
+          kind: kindForFileName(file.name),
+          fileName: file.name,
+          fileSize: file.size,
+          fileId: file.id,
+        );
+    if (existing == null) _addLocalBubble(bubble);
     setState(() {
       _progress = 0;
+      _bubbleProgress[bubble.timeMs] = 0;
       _progressLabel = '正在下载 ${file.name}';
     });
     try {
@@ -1535,18 +1550,71 @@ class _PhonePageState extends State<PhonePage> {
       final String path;
       if (_viaRelay && _relay != null) {
         path = await _relay!.downloadFile(file, (p) {
-          if (mounted) setState(() => _progress = p);
+          if (mounted) {
+            setState(() {
+              _progress = p;
+              _bubbleProgress[bubble.timeMs] = p;
+            });
+          }
         });
       } else {
         path = await liveClient.download(file, widget.backend, (p) {
-          if (mounted) setState(() => _progress = p);
+          if (mounted) {
+            setState(() {
+              _progress = p;
+              _bubbleProgress[bubble.timeMs] = p;
+            });
+          }
         }, dirPath: _saveDir);
       }
+      final bytes = bubble.kind == 'image'
+          ? await widget.backend.readFileBytes(path)
+          : null;
+      if (mounted) {
+        setState(() {
+          _localBubbles = [
+            if (!_localBubbles.any((m) => m.timeMs == bubble.timeMs))
+              ChatMessage(
+                from: bubble.from,
+                text: bubble.text,
+                timeMs: bubble.timeMs,
+                kind: bubble.kind,
+                fileName: bubble.fileName,
+                fileSize: bubble.fileSize,
+                imageBytes:
+                    bytes == null ? null : Uint8List.fromList(bytes),
+                localPath: path,
+                fileId: bubble.fileId,
+              ),
+            for (final m in _localBubbles)
+              if (m.timeMs == bubble.timeMs)
+                ChatMessage(
+                  from: m.from,
+                  text: m.text,
+                  timeMs: m.timeMs,
+                  kind: m.kind,
+                  fileName: m.fileName,
+                  fileSize: m.fileSize,
+                  imageBytes: bytes == null ? null : Uint8List.fromList(bytes),
+                  localPath: path,
+                  fileId: m.fileId,
+                )
+              else
+                m,
+          ];
+        });
+      }
+      _saveLocalBubbles();
       _snack('下载完成，保存在 $path');
     } catch (e) {
       _snack('下载失败：$e');
     } finally {
-      if (mounted) setState(() => _progress = null);
+      if (mounted) {
+        setState(() {
+          _progress = null;
+          _bubbleProgress.remove(bubble.timeMs);
+        });
+      }
     }
   }
 
@@ -1610,7 +1678,26 @@ class _PhonePageState extends State<PhonePage> {
             child: ListView(
               padding: const EdgeInsets.all(12),
               children: [
-                _MessageList(messages: _allMessages, selfFrom: 'phone'),
+                _MessageList(
+                  messages: _allMessages,
+                  selfFrom: 'phone',
+                  progress: _bubbleProgress,
+                  onTapRemoteFile: (m) {
+                    RemoteFile? file;
+                    for (final f in _files) {
+                      if ((m.fileId != null && f.id == m.fileId) ||
+                          (f.name == m.fileName && f.size == m.fileSize)) {
+                        file = f;
+                        break;
+                      }
+                    }
+                    if (file == null) {
+                      _snack('文件列表还没同步过来，等几秒再点一次');
+                    } else if (_progress == null) {
+                      _download(file, existing: m);
+                    }
+                  },
+                ),
                 if (_files.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   const Center(
@@ -1903,12 +1990,20 @@ class _ScanPageState extends State<ScanPage> {
 }
 
 class _MessageList extends StatelessWidget {
-  const _MessageList({required this.messages, required this.selfFrom});
+  const _MessageList(
+      {required this.messages,
+      required this.selfFrom,
+      this.progress = const {},
+      this.onTapRemoteFile});
 
   final List<ChatMessage> messages;
 
   /// 自己是哪一方：'phone' 或 'computer'，自己的消息靠右（微信式）。
   final String selfFrom;
+  final Map<int, double> progress;
+
+  /// 点电脑发来的文件气泡（还没下载到本机）时回调。
+  final void Function(ChatMessage)? onTapRemoteFile;
 
   @override
   Widget build(BuildContext context) {
@@ -1940,6 +2035,12 @@ class _MessageList extends StatelessWidget {
     final bubble = Flexible(
       child: GestureDetector(
         onTap: () async {
+          if (m.kind != 'text' &&
+              m.localPath == null &&
+              onTapRemoteFile != null) {
+            onTapRemoteFile!(m);
+            return;
+          }
           await Clipboard.setData(ClipboardData(text: m.text));
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -1987,9 +2088,26 @@ class _MessageList extends StatelessWidget {
                       color: Colors.black87,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Center(
-                      child: Icon(Icons.play_circle_outline,
-                          color: Colors.white, size: 56),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.play_circle_outline,
+                              color: Colors.white, size: 56),
+                          if (m.fileName != null)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              child: Text(
+                                '${m.fileName} · ${formatBytes(m.fileSize ?? 0)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    color: Colors.white70, fontSize: 12),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 )
@@ -2013,7 +2131,9 @@ class _MessageList extends StatelessWidget {
                     ),
                   ),
                 )
-              else if (m.kind == 'file')
+              else if (m.kind == 'file' ||
+                  m.kind == 'image' ||
+                  m.kind == 'video')
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2034,9 +2154,13 @@ class _MessageList extends StatelessWidget {
                           Text(m.fileName ?? m.text,
                               maxLines: 2, overflow: TextOverflow.ellipsis),
                           Text(
-                            m.fileSize == null
-                                ? ''
-                                : formatBytes(m.fileSize!),
+                            [
+                              if (m.fileSize != null)
+                                formatBytes(m.fileSize!),
+                              if (m.localPath == null &&
+                                  onTapRemoteFile != null)
+                                '点气泡下载',
+                            ].join(' · '),
                             style: TextStyle(
                                 fontSize: 12, color: Colors.grey.shade600),
                           ),
@@ -2049,7 +2173,22 @@ class _MessageList extends StatelessWidget {
                 SelectableText(m.text,
                     style: const TextStyle(fontSize: 16, height: 1.35)),
               const SizedBox(height: 2),
-              Text(formatTime(m.timeMs),
+              if (progress[m.timeMs] != null) ...[
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: 200,
+                      child: LinearProgressIndicator(
+                        value: progress[m.timeMs],
+                        minHeight: 6,
+                        backgroundColor: Colors.black12,
+                        color: const Color(0xFF07C160),
+                      ),
+                    ),
+                    Text('${((progress[m.timeMs] ?? 0) * 100).toInt()}%',
+                        style: const TextStyle(
+                            fontSize: 12, color: Colors.grey)),
+                  ],
+                  Text(formatTime(m.timeMs),
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
             ],
           ),

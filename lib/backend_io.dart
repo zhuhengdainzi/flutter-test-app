@@ -121,7 +121,8 @@ class TransferBackend {
     _onChanged();
   }
 
-  void addFileMessage(String from, String name, int size, String path) {
+  void addFileMessage(String from, String name, int size, String path,
+      {String? fileId}) {
     _messages.add(ChatMessage(
       from: from,
       text: name,
@@ -130,6 +131,7 @@ class TransferBackend {
       fileName: name,
       fileSize: size,
       localPath: path,
+      fileId: fileId,
     ));
     _onChanged();
   }
@@ -179,6 +181,16 @@ class TransferBackend {
   }
 
   /// 把下载流保存到 received 文件夹，返回保存路径（重名自动加序号）。
+  Future<List<int>?> readFileBytes(String path) async {
+    try {
+      final f = File(path);
+      if (await f.exists() && await f.length() < 20 * 1024 * 1024) {
+        return await f.readAsBytes();
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<String> saveToReceived(
     String name,
     Stream<List<int>> stream, {
@@ -253,7 +265,9 @@ class TransferBackend {
         case 'GET /messages':
           await _json(response, HttpStatus.ok, {
             'ok': true,
-            'messages': [for (final m in _messages) m.toJson()],
+            'messages': [
+              for (final m in _messages) m.toJson(includeLocalPath: false)
+            ],
           });
         case 'POST /message':
           final body = await utf8.decoder.bind(request).join();
