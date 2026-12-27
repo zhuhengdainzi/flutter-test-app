@@ -12,6 +12,7 @@ class ChatMessage {
     this.fileSize,
     this.imageBytes,
     this.localPath,
+    this.fileId,
   });
 
   final String from;
@@ -25,14 +26,18 @@ class ChatMessage {
   final Uint8List? imageBytes;
   final String? localPath;
 
-  Map<String, Object?> toJson() => {
+  /// 电脑共享文件的编号，手机点气泡时按它下载。
+  final String? fileId;
+
+  Map<String, Object?> toJson({bool includeLocalPath = true}) => {
         'from': from,
         'text': text,
         'time': timeMs,
         'kind': kind,
         'fileName': fileName,
         'fileSize': fileSize,
-        'localPath': localPath,
+        'localPath': includeLocalPath ? localPath : null,
+        'fileId': fileId,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -43,6 +48,7 @@ class ChatMessage {
         fileName: json['fileName'] as String?,
         fileSize: (json['fileSize'] as num?)?.toInt(),
         localPath: json['localPath'] as String?,
+        fileId: json['fileId'] as String?,
       );
 }
 
